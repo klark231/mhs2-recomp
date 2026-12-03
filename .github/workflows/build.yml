@@ -2,7 +2,7 @@ name: build
 
 on:
   push:
-    branches: [main]
+    branches: [main, test]
   pull_request:
   workflow_dispatch:
 
@@ -24,11 +24,34 @@ jobs:
           yes | "$SDKM" --licenses > /dev/null || true
           "$SDKM" "ndk;28.2.13676358" "build-tools;35.0.0" "platforms;android-33" > /dev/null
       - name: Third-party sources
-        run: tools/setup.sh
+        run: bash tools/setup.sh
+      # A push to a branch: the same optimized, release-signed APKs as a tag's release (they install over it), as this
+      # run's artifact instead of a release, to try a change before tagging it. Without the signing secrets only a pull
+      # request from a fork builds (debug); a push fails rather than hand over an unsigned APK.
       - name: Build APK
-        run: tools/build_apk.sh
+        env:
+          KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_B64 }}
+          KS_PASS: ${{ secrets.RELEASE_KS_PASS }}
+        run: |
+          if [ -z "$KEYSTORE_B64" ] || [ -z "$KS_PASS" ]; then
+            if [ "$GITHUB_EVENT_NAME" = "push" ] || [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+              echo "::error::Missing the RELEASE_KEYSTORE_B64 / RELEASE_KS_PASS secrets: a branch build is the signed release build, not debug" >&2
+              exit 1
+            fi
+            bash tools/build_apk.sh
+            exit 0
+          fi
+          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+          export RELEASE=1 KEYSTORE="$RUNNER_TEMP/release.jks" KEY_ALIAS=recomp
+          NAME="${GITHUB_REF_NAME//\//-}-${GITHUB_SHA::7}"
+          APK_OUT="build/mhs2port-$NAME.apk" bash tools/build_apk.sh
+          APK_OUT="build/mhs2port-$NAME-antutu.apk" PACKAGE=com.antutu.ABenchMark \
+            LABEL="MH Stories 2 port (AnTuTu)" bash tools/build_apk.sh
+          APK_OUT="build/mhs2port-$NAME-ludashi.apk" PACKAGE=com.ludashi.benchmark \
+            LABEL="MH Stories 2 port (Ludashi)" bash tools/build_apk.sh
+          rm -f "$RUNNER_TEMP/release.jks" build/mhs2port.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: mhs2port
-          path: build/mhs2port.apk
+          name: mhs2port-${{ github.sha }}
+          path: build/mhs2port*.apk
           if-no-files-found: error

@@ -30,10 +30,18 @@ jobs:
           KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_B64 }}
           KS_PASS: ${{ secrets.RELEASE_KS_PASS }}
         run: |
+          if [ -z "$KEYSTORE_B64" ] || [ -z "$KS_PASS" ]; then
+            echo "::error::Missing the RELEASE_KEYSTORE_B64 / RELEASE_KS_PASS repository secrets" >&2
+            exit 1
+          fi
           echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
-          KEYSTORE="$RUNNER_TEMP/release.jks" KEY_ALIAS=recomp tools/build_apk.sh
+          export RELEASE=1 KEYSTORE="$RUNNER_TEMP/release.jks" KEY_ALIAS=recomp VERSION="${GITHUB_REF_NAME#v}"
+          APK_OUT="build/mhs2port-${GITHUB_REF_NAME}.apk" bash tools/build_apk.sh
+          APK_OUT="build/mhs2port-${GITHUB_REF_NAME}-antutu.apk" PACKAGE=com.antutu.ABenchMark \
+            LABEL="MH Stories 2 port (AnTuTu)" bash tools/build_apk.sh
+          APK_OUT="build/mhs2port-${GITHUB_REF_NAME}-ludashi.apk" PACKAGE=com.ludashi.benchmark \
+            LABEL="MH Stories 2 port (Ludashi)" bash tools/build_apk.sh
           rm -f "$RUNNER_TEMP/release.jks"
-          cp build/mhs2port.apk "build/mhs2port-${GITHUB_REF_NAME}.apk"
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
@@ -41,4 +49,6 @@ jobs:
           gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1 ||
             gh release create "$GITHUB_REF_NAME" --verify-tag --title "MH Stories 2 port $GITHUB_REF_NAME" \
               --notes "Install the APK, then follow the README: you need your own extracted game files."
-          gh release upload "$GITHUB_REF_NAME" "build/mhs2port-${GITHUB_REF_NAME}.apk" --clobber
+          gh release upload "$GITHUB_REF_NAME" build/mhs2port-"${GITHUB_REF_NAME}"*.apk --clobber
+          # (a tag deleted and pushed again leaves its release as a draft: publish it again)
+          gh release edit "$GITHUB_REF_NAME" --draft=false

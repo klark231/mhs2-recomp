@@ -6,6 +6,12 @@
 **Retroid Pocket 5** and the **Retroid Pocket Flip 2** (Snapdragon 865), from **your own copy** of the game. The game's
 own ARM64 code runs directly on the device's CPU, while this project reimplements the parts of the console it talks to.
 
+> **This fork** ([klark231/mhs2-recomp](https://github.com/klark231/mhs2-recomp)) of
+> [IamWilmar's port](https://github.com/IamWilmar/mhs2-recomp) brings what the
+> [MH Rise fork](https://github.com/klark231/mhrise-recomp) has: phones and GPUs in general, touch controls and an
+> in-game settings menu, picture filters and frame generation, mods and cheats. Work in progress, in stages; the `test`
+> branch is built (signed) by GitHub Actions on every push.
+
 > **Free, unofficial fan project.** Not affiliated with, endorsed or sponsored by the console maker or
 > Capcom. All trademarks belong to their owners. This repository contains **no game code and no game assets**. To use
 > it you need a copy of the game that you bought, with its files extracted on your own console.

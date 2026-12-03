@@ -4,6 +4,13 @@ project(nier_runtime C CXX ASM)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 add_compile_options(-Wall -Wextra)
+# Release (tools/build_apk.sh RELEASE=1, the players' build): each function and datum in its own section so the linker
+# drops what nobody uses, identical functions folded (only those never compared by address), and no symbol table (the
+# dynamic one, which the game links against, stays). No LTO: the game links by name, untested.
+if(CMAKE_BUILD_TYPE STREQUAL "Release")
+  add_compile_options(-ffunction-sections -fdata-sections)
+  add_link_options(-Wl,--gc-sections -Wl,--icf=safe -s)
+endif()
 
 # libnnsdk.so: nuestra reimplementación del SDK de Nintendo. Todo símbolo que
 # define se enlaza al juego con prioridad sobre bionic y sobre los stubs.

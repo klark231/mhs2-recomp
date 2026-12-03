@@ -5,6 +5,13 @@
 #
 # Signing: by default the Android debug keystore (~/.android/debug.keystore, created if missing). For your own release
 # key: KEYSTORE=<file> KS_PASS=<password> [KEY_ALIAS=<alias>] tools/build_apk.sh
+# RELEASE=1: the build for players (the workflows): -O3 without debug info, unused code and duplicate functions dropped,
+# symbols stripped, and an APK that isn't debuggable (ART runs a debuggable app's Java slower). Without it,
+# RelWithDebInfo and a debuggable APK, for testing.
+# PACKAGE=<name>: the same app under another package name (with LABEL=<name on the home screen>). Some phones give a
+# benchmark's package the most CPU and GPU clock (com.antutu.ABenchMark, com.ludashi.benchmark), so the builds have
+# those too. Each one installs next to the others with its own settings.
+# APK_OUT=<file>: where the APK goes (build/mhs2port.apk by default). VERSION=1.2.3: the app's version.
 # Compila la APK. Firma con la clave de depuración de Android salvo que se pase KEYSTORE.
 set -euo pipefail
 
@@ -13,9 +20,15 @@ SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}}"
 NDK="${NDK_DIR:-$SDK/ndk/28.2.13676358}"  # this exact NDK (ANDROID_NDK_HOME often points to another)
 BT="$SDK/build-tools/35.0.0"
 JAR="$SDK/platforms/android-33/android.jar"
-BUILD="$ROOT/build/android"
+RELEASE="${RELEASE:-0}"
+if [ "$RELEASE" = 1 ]; then
+  BUILD_TYPE=Release BUILD="$ROOT/build/android-release" DEBUG_FLAG=""
+else
+  BUILD_TYPE=RelWithDebInfo BUILD="$ROOT/build/android" DEBUG_FLAG="--debug-mode"
+fi
 STAGE="$ROOT/build/apk"
-APK="$ROOT/build/mhs2port.apk"
+APK="${APK_OUT:-$ROOT/build/mhs2port.apk}"
+PACKAGE="${PACKAGE:-}"
 JOBS="${JOBS:-$(getconf _NPROCESSORS_ONLN 2> /dev/null || echo 4)}"
 
 for need in "$NDK/build/cmake/android.toolchain.cmake" "$BT/aapt2" "$JAR"; do
@@ -24,7 +37,7 @@ done
 [ -d "$ROOT/third_party/eden/src/shader_recompiler" ] || { echo "run tools/setup.sh first" >&2; exit 1; }
 
 mkdir -p "$BUILD"
-cmake -S "$ROOT/runtime" -B "$BUILD" -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+cmake -S "$ROOT/runtime" -B "$BUILD" -DCMAKE_BUILD_TYPE="$BUILD_TYPE" \
   -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" -DANDROID_NDK="$NDK" \
   -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-30 -DANDROID_STL=c++_static > /dev/null
 if ! cmake --build "$BUILD" -j"$JOBS" > "$BUILD/build.log" 2>&1; then
@@ -46,8 +59,21 @@ for so in libnier.so libnnsdk.so; do
     { echo "$so was not copied correctly: free some disk space and try again" >&2; exit 1; }
 done
 "$BT/aapt2" compile --dir "$ROOT/android/res" -o "$STAGE/res.zip"
-"$BT/aapt2" link --manifest "$ROOT/android/AndroidManifest.xml" -I "$JAR" -R "$STAGE/res.zip" --auto-add-overlay \
-  --debug-mode -o "$STAGE/base.apk"
+MANIFEST="$ROOT/android/AndroidManifest.xml" RENAME=()
+if [ -n "$PACKAGE" ]; then
+  MANIFEST="$STAGE/AndroidManifest.xml"
+  sed "s|android:label=\"MH Stories 2 port\"|android:label=\"${LABEL:-MH Stories 2 port ($PACKAGE)}\"|" \
+    "$ROOT/android/AndroidManifest.xml" > "$MANIFEST"
+  RENAME=(--rename-manifest-package "$PACKAGE")
+fi
+# VERSION=0.2.0 (the release's tag): the app's version, and a version code that grows with it
+VERSION_ARGS=()
+if [[ "${VERSION:-}" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+  CODE=$(( BASH_REMATCH[1] * 1000000 + BASH_REMATCH[2] * 1000 + BASH_REMATCH[3] ))
+  VERSION_ARGS=(--version-name "$VERSION" --version-code "$CODE" --replace-version)
+fi
+"$BT/aapt2" link --manifest "$MANIFEST" -I "$JAR" -R "$STAGE/res.zip" --auto-add-overlay \
+  "${RENAME[@]}" "${VERSION_ARGS[@]}" $DEBUG_FLAG -o "$STAGE/base.apk"
 (cd "$STAGE" && zip -q -r base.apk lib classes.dex)
 "$BT/zipalign" -f -p 4 "$STAGE/base.apk" "$STAGE/aligned.apk"
 
