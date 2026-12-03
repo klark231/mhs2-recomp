@@ -1,0 +1,1312 @@
+package io.github.iamwilmar.mhs2port;
+
+import android.app.Dialog;
+import android.content.res.ColorStateList;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.GradientDrawable;
+import android.util.DisplayMetrics;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.InputDevice;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.Window;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.SeekBar;
+import android.widget.TextView;
+
+import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.util.Arrays;
+import java.util.function.IntConsumer;
+import java.util.function.IntSupplier;
+
+// Settings menu drawn over the game, in the same style as the MH Rise port's: dark wine panels with a bronze border, gold
+// titles over the red and green rule, and a "?" on each row that expands its help text. Opened from the gear button
+// of the touch controls, or Android's Back. Sections on the left, the selected section's rows on the right.
+// Control settings are saved and applied right away (GameActivity.refresh). Display, Graphics, Frame generation and
+// Debug are the game's switches: empty files in the data folder (runtime/src/nnsdk/nvn/flags.h) that the game checks
+// once a second. The ones only read at start-up say so in their help. The app's own choices go in mhs2.ini (Ini).
+final class SettingsMenu {
+    static final int PANEL = 0xF0201010, ROW = 0xFF2C1614, EDGE = 0xFFC49646, GOLD = 0xFFE2B65C, CREAM = 0xFFF0E4C8,
+            DIM = 0xFFB09C84, RED = 0xFFB0221E, GREEN = 0xFF508E36;
+
+    // Switches the loader and the Java side read as files (android_main.cpp, GameActivity)
+    static final String SYSTEM_BARS = "con_barras_sistema", TV_MODE = "modo_tv", CHOOSE_FOLDER = "elegir_carpeta";
+
+    private static int section = 0;  // last one opened (for the life of the process)
+
+    private final GameActivity activity;
+    private final Controls cfg;
+    private final Dialog dialog;
+    private final LinearLayout list, sections;
+    private final ScrollView scroll;
+    private final TextView sub;
+    private final File folder;  // the data folder (files/carpeta.txt): saves, log, mhs2.ini and the switches
+    private final Ini ini;
+    private final float scale;  // menu size (Display > Menu size): text and spacing, 0.8 by default
+    static final String PREFS = "menu", SCALE_KEY = "escala";
+    static final int SCALE_DEFAULT = 80;
+    private static final String LANGUAGE_KEY = "language";
+    static final String[] LANGUAGES = {"English", "简体中文"};
+
+    static boolean usesChinese(android.content.Context context) {
+        return "zh-Hans".equals(context.getSharedPreferences(PREFS, 0).getString(LANGUAGE_KEY, "en"));
+    }
+
+    static void setChinese(android.content.Context context, boolean chinese) {
+        context.getSharedPreferences(PREFS, 0).edit().putString(LANGUAGE_KEY, chinese ? "zh-Hans" : "en").apply();
+    }
+
+    private final boolean chinese;
+    private final String[] mapNames;
+
+    private String tr(String english, String simplifiedChinese) {
+        return chinese ? simplifiedChinese : english;
+    }
+
+    SettingsMenu(GameActivity activity, Controls cfg) {
+        this.activity = activity;
+        this.cfg = cfg;
+        chinese = usesChinese(activity);
+        mapNames = mappingNames();
+        this.scale = sizeFactor(activity);
+        dialog = new Dialog(activity);
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+
+        LinearLayout root = new LinearLayout(activity);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackground(plate(PANEL, 2, 0));
+
+        // top bar: "SETTINGS ◆ <section>" and the X, with the red and green rule under it
+        LinearLayout top = new LinearLayout(activity);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        top.setPadding(dp(18), dp(10), dp(10), dp(10));
+        TextView title = text(tr("SETTINGS", "设置"), 22, GOLD, true);
+        title.setTypeface(Typeface.create(Typeface.SERIF, Typeface.BOLD));
+        sub = text("", 17, CREAM, false);
+        TextView close = text("✕", 22, CREAM, false);
+        close.setPadding(dp(14), dp(4), dp(14), dp(4));
+        close.setBackground(plate(0xFF1A0C09, 1, 2));
+        close.setOnClickListener(v -> dialog.dismiss());
+        top.addView(title);
+        top.addView(sub, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        top.addView(close);
+        root.addView(top);
+        root.addView(rule(RED, 2));
+        root.addView(rule(GREEN, 1));
+
+        folder = gameFolder(activity);
+        ini = new Ini(folder);
+        LinearLayout body = new LinearLayout(activity);
+        sections = new LinearLayout(activity);
+        sections.setOrientation(LinearLayout.VERTICAL);
+        sections.setPadding(dp(10), dp(8), dp(6), dp(10));
+        ScrollView side = new ScrollView(activity);
+        side.addView(sections);
+        body.addView(side, new LinearLayout.LayoutParams(dp(176), ViewGroup.LayoutParams.MATCH_PARENT));
+        View divider = new View(activity);
+        divider.setBackgroundColor(EDGE);
+        body.addView(divider, new LinearLayout.LayoutParams(dp(1), ViewGroup.LayoutParams.MATCH_PARENT));
+        list = new LinearLayout(activity);
+        list.setOrientation(LinearLayout.VERTICAL);
+        list.setPadding(dp(12), dp(6), dp(12), dp(12));
+        scroll = new ScrollView(activity);
+        scroll.addView(list);
+        body.addView(scroll, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1));
+        root.addView(body, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+        build();
+
+        dialog.setContentView(root);
+        Window w = dialog.getWindow();
+        if (w != null) {
+            w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            DisplayMetrics m = activity.getResources().getDisplayMetrics();
+            w.setLayout(Math.min(dp(940), (int) (m.widthPixels * 0.94f)), (int) (m.heightPixels * 0.92f));
+        }
+    }
+
+    void show() { dialog.show(); }
+
+    private void changed() { activity.refresh(); }
+
+    // ---- sections -------------------------------------------------------------------------------------------------------
+
+    private String[] sectionNames() {
+        return new String[] {tr("Display", "显示"), tr("Graphics", "图形"), tr("Frame generation", "帧生成"),
+                tr("Performance", "性能"), tr("Touch controls", "触控"), tr("Controller", "实体手柄"), tr("Debug", "调试")};
+    }
+
+    private void build() {
+        String[] names = sectionNames();
+        if (section >= names.length) section = 0;
+        sections.removeAllViews();
+        for (int i = 0; i < names.length; i++) {
+            final int k = i;
+            boolean on = k == section;
+            TextView b = text(names[k], 15, on ? GOLD : CREAM, on);
+            b.setPadding(dp(12), dp(11), dp(8), dp(11));
+            b.setBackground(plate(on ? 0xFF3E2616 : ROW, on ? 2 : 1, 2));
+            b.setOnClickListener(v -> {
+                section = k;
+                build();
+                scroll.scrollTo(0, 0);
+            });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.topMargin = dp(4);
+            sections.addView(b, lp);
+        }
+        sub.setText("  ◆  " + names[section]);
+        list.removeAllViews();
+        switch (section) {
+            case 0: buildDisplay(); break;
+            case 1: buildGraphics(); break;
+            case 2: buildFrameGen(); break;
+            case 3: buildPerformance(); break;
+            case 4: buildTouch(); break;
+            case 5: buildController(); break;
+            default: buildDebug(); break;
+        }
+    }
+
+    private void buildDisplay() {
+        header(tr("Menu", "菜单"));
+        String language = tr("Menu language", "菜单语言");
+        int selected = chinese ? 1 : 0;
+        row(language, LANGUAGES[selected] + "  ▾", tr("Language for setup and settings.", "首次设置和齿轮菜单使用的语言。"),
+                step -> dropDown(language, LANGUAGES, selected, i -> {
+                    setChinese(activity, i == 1);
+                    dialog.dismiss();
+                    new SettingsMenu(activity, cfg).show();
+                }), false);
+        number(tr("Menu size", "菜单大小"), tr("The size of this menu, on top of what fits your screen.", "本菜单的大小（在适配屏幕的基础上调整）。"), 60, 130, 5, " %", () -> menuScale(activity), v -> {
+                    try {
+                        activity.getSharedPreferences(PREFS, android.content.Context.MODE_PRIVATE).edit().putInt(SCALE_KEY, v).apply();
+                    } catch (RuntimeException ignored) {
+                        // (no preferences: keep the current size)
+                    }
+                    dialog.dismiss();
+                    new SettingsMenu(activity, cfg).show();  // (sizes are fixed at build time, so reopen with the new one)
+                });
+        action(resetArmed ? tr("Tap again to restore the defaults", "再点一次恢复默认设置") : tr("Restore default settings", "恢复默认设置"),
+                tr("Puts every setting of this menu back as it comes: display, graphics, frame generation, performance and "
+                        + "debug. Your touch layout, controller bindings and button mapping stay. Some settings need a restart.",
+                        "重置显示、图形、帧生成、性能和调试设置。保留触控布局、手柄绑定和按键映射。部分设置重启后生效。"),
+                () -> {
+                    if (!resetArmed) {
+                        resetArmed = true;
+                        build();
+                        return;
+                    }
+                    resetArmed = false;
+                    ini.reset(SWITCHES);
+                    build();
+                });
+        action(tr("Change game folder", "更换游戏文件夹"),
+                tr("Closes the game and opens the start screen, to choose the game files or the data folder again.",
+                        "关闭游戏并打开开始界面，以重新选择游戏文件或数据文件夹。"), () -> {
+                    Ini.setFile(folder, CHOOSE_FOLDER, true);
+                    dialog.dismiss();
+                    activity.restartGame();
+                });
+
+        header(tr("Screen", "屏幕"));
+        flag(tr("TV mode", "电视模式"),
+                tr("The game thinks the console is on its dock: its TV picture (1080p output instead of 720p) and your "
+                        + "controls as player 1's Pro Controller. Sharper, and much more work for the GPU: for strong phones. "
+                        + "Takes effect on the next start.", "让游戏以为主机插在底座上：电视画面（1080p 输出而非 720p），操作作为玩家一的 Pro 手柄。更清晰，但 GPU 负载高得多，适合高性能手机。下次启动生效。"),
+                TV_MODE, false);
+        appToggle(tr("Expand into the cutout", "使用摄像头挖孔区域"),
+                tr("Use the strip beside the camera cutout too. Off: Android keeps the picture clear of it. Takes effect on "
+                        + "the next start.", "允许游戏延伸到摄像头挖孔旁的区域。关闭时 Android 会避开该区域。下次启动生效。"),
+                () -> ini.on("cutout"), v -> ini.setOn("cutout", v));
+        flag(tr("Show Android's bars", "显示 Android 系统栏"),
+                tr("Keep the status and navigation bars on screen while playing. Off: they're hidden, and a swipe in from "
+                        + "the edge brings them back for a moment. Takes effect the next time you come back to the game.", "显示状态栏和导航栏。关闭后仍可从边缘滑动临时显示。下次返回游戏时生效。"),
+                SYSTEM_BARS, false);
+        flag(tr("FPS counter", "帧率计数器"), tr("The fps number in the corner of the screen. Applies at once.", "在屏幕角落显示帧率。立即生效。"),
+                "sin_fps", true);
+        note(tr("Swipe in from the right edge during the game for the game's own panel: the FPS counter, TV mode and "
+                + "the bug report.", "游戏中从右边缘向内滑动可打开游戏自带面板：帧率计数器、电视模式和错误报告。"));
+
+        header(tr("Touch controls drawing", "触控绘制"));
+        toggle(tr("Draw controls with the GPU", "使用 GPU 绘制触控按键"),
+                tr("The touch controls drawn by the GPU, as Android usually does. Off: drawn by the CPU, which keeps them "
+                        + "away from the phone's OpenGL driver; Mali's has crashed there. Off by default on MediaTek "
+                        + "and Exynos. Takes effect the next time you start the game.", "开启后使用 Android GPU 绘制触控界面，关闭后使用 CPU。部分 Mali 设备的 OpenGL 驱动可能在此崩溃，联发科和 Exynos 设备默认关闭。下次启动生效。"),
+                () -> GameActivity.touchOnGpu(ini) ? 1 : 0, v -> ini.set("touch_gpu", v != 0 ? "1" : "0"));
+        choice(tr("Touch controls refresh rate", "虚拟手柄刷新率"),
+                tr("How many times a second a moving stick redraws the on-screen controls. Your input reaches the game at "
+                        + "once either way; a lower rate leaves more of the GPU (or, drawn by the CPU, a core) to the game. "
+                        + "15 by default. Applies at once.", "摇杆移动时虚拟手柄画面每秒的重绘次数。操作输入始终即时发送给游戏，不受此项影响；刷新率越低，留给游戏的 GPU（CPU 绘制时为 CPU）越多。默认 15。立即生效。"),
+                new String[] {"15", "30", "60"}, () -> {
+                    int fps = GameActivity.touchFps(ini);
+                    for (int i = 0; i < GameActivity.TOUCH_FPS.length; i++)
+                        if (GameActivity.TOUCH_FPS[i] == fps) return i;
+                    return 0;
+                }, v -> ini.set("touch_fps", v == 0 ? null : Integer.toString(GameActivity.TOUCH_FPS[v])));
+    }
+
+    private void buildGraphics() {
+        header(tr("Picture", "图像"));
+        flag(tr("60 fps", "60 帧"),
+                tr("The game asks for 60 fps where it can. In town the GPU of most phones doesn't keep up and it settles "
+                        + "between 40 and 50. Off: 30, steadier and cooler. Applies at once.",
+                        "让游戏尽可能以 60 帧运行。多数手机在城镇中跟不上，会在 40 到 50 帧之间。关闭：30 帧，更稳定、发热更低。立即生效。"),
+                "60fps", false);
+        flag(tr("FSR upscaling", "FSR 超分辨率"),
+                tr("AMD FSR 1 takes the game's picture to the screen sharper than a plain scale. It steps down by itself when "
+                        + "the GPU is short of time. Off: linear scaling, a little cheaper. Applies at once.",
+                        "使用 AMD FSR 1 将游戏画面放大至屏幕，比普通缩放更清晰。GPU 时间不足时会自动降级。关闭后采用开销较低的线性缩放。立即生效。"),
+                "sin_fsr", true);
+        exclusive(tr("Texture filtering", "纹理过滤"),
+                tr("Anisotropic filtering keeps textures sharp on the ground and walls seen at an angle. 16x is this port's "
+                        + "default; 4x is a little lighter; off is the console's look. For new textures: reopen the game to see "
+                        + "it everywhere.", "各向异性过滤让倾斜视角下的地面和墙面纹理保持清晰。16x 为默认；4x 略轻；关闭为主机原画面。对新加载的纹理生效，重启游戏后全部生效。"),
+                new String[] {"16x", "4x", tr("Off", "关")}, new String[] {null, "af_4x", "sin_af"});
+        flag(tr("Sharper shadows", "更清晰的阴影"),
+                tr("Shadow maps at twice their size: finer shadow edges, about 6 MB more GPU memory and some more GPU work. "
+                        + "For the shadows made after it's turned on: reopen the game to see it everywhere.",
+                        "阴影贴图尺寸加倍：阴影边缘更细腻，多占用约 6 MB 显存并增加一些 GPU 负载。对开启后生成的阴影生效，重启游戏后全部生效。"),
+                "sombras_2x", false);
+    }
+
+    private void buildFrameGen() {
+        header(tr("Frame generation", "帧生成"));
+        note(tr("Lossless Scaling's frame generation (LSFG 2x): one made-up frame between each two of the game's, for "
+                + "smoother motion; the game itself keeps its pace. It needs your own Lossless.dll, from the Lossless "
+                + "Scaling you own on Steam.", "Lossless Scaling 的帧生成（LSFG 2x）：在游戏的每两帧之间生成一帧，让画面更流畅，游戏本身速度不变。需要你自己在 Steam 上购买的 Lossless Scaling 中的 Lossless.dll。"));
+        File dll = GameActivity.losslessDll(folder);
+        boolean present = dll != null && dll.isFile();
+        boolean download = new File("/storage/emulated/0/Download/Lossless.dll").isFile();
+        note(present ? tr("Lossless.dll: in the data folder.", "Lossless.dll：已在数据文件夹中。")
+                     : download ? tr("Lossless.dll: found in Download.", "Lossless.dll：已在 Download 中找到。")
+                                : tr("Lossless.dll: not found yet. Import it below.", "Lossless.dll：尚未找到，请在下方导入。"));
+        action(tr("Import Lossless.dll", "导入 Lossless.dll"),
+                tr("Copies the DLL into the data folder (lsfg/Lossless.dll). Only its shaders are read; it never runs. "
+                        + "Lossless.dll in your Download folder works too.", "将 DLL 复制到数据文件夹（lsfg/Lossless.dll）。只读取其中的着色器，不会运行它。放在 Download 文件夹中的 Lossless.dll 也可以使用。"), () -> {
+                    dialog.dismiss();
+                    activity.importLosslessDll();
+                });
+        flag(tr("Frame generation", "帧生成"),
+                tr("On: two frames shown for each the game makes. Best with 30 fps and a 60 Hz or faster screen. Applies "
+                        + "within a second.", "开启后游戏每渲染一帧显示两帧。最适合 30 帧配合 60 Hz 或更高刷新率的屏幕。一秒内生效。"),
+                "lsfg", false);
+        exclusive(tr("Motion quality", "运动质量"),
+                tr("The resolution of the motion it measures between frames. Quarter: the lightest, fits next to the game "
+                        + "in open areas. Half and Full: finer, and more GPU time for each made-up frame.",
+                        "帧间运动估计的分辨率。四分之一：最轻，开放区域也能与游戏一起运行。一半和完整：更精细，但每个生成帧需要更多 GPU 时间。"),
+                new String[] {tr("Quarter", "四分之一"), tr("Half", "一半"), tr("Full", "完整")},
+                new String[] {null, "lsfg_flujo_50", "lsfg_flujo_100"});
+        flag(tr("Performance mode", "性能模式"), tr("Lossless's lighter model: less GPU time per made-up frame, a little less clean.",
+                        "Lossless 的轻量模型：每个生成帧占用更少 GPU 时间，画面稍逊。"), "lsfg_media", false);
+        flag(tr("Load guard", "负载保护"),
+                tr("Frame generation steps aside for a while when the GPU can't fit it next to the game, then tries again. "
+                        + "Off: always on, even if the game slows down.", "GPU 无法同时承担游戏和帧生成时，帧生成会暂时让开，随后重试。关闭：始终开启，即使游戏变慢。"),
+                "lsfg_sin_guarda", true);
+    }
+
+    private void buildPerformance() {
+        header(tr("Performance", "性能"));
+        flag(tr("Shader warm-up", "着色器预热"),
+                tr("At start-up, builds the pipelines the game used before (the shader cache in the data folder), so new "
+                        + "areas and effects stutter less. Off: a faster start, more hitches the first time. Takes effect on "
+                        + "the next start.", "启动时预先构建游戏以前使用过的管线（数据文件夹中的着色器缓存），减少新区域和特效的卡顿。关闭：启动更快，但首次出现时卡顿更多。下次启动生效。"),
+                "sin_precalentado", true);
+        flag(tr("Background pipeline building", "后台构建管线"),
+                tr("New pipelines are built on other cores while the game goes on: a short pop-in instead of a hitch. Off: "
+                        + "the game waits for each one. Takes effect on the next start.", "新管线在其他核心上构建，游戏继续运行：以短暂的延迟显示代替卡顿。关闭：游戏等待每个管线构建完成。下次启动生效。"),
+                "sin_pipelines_async", true);
+        flag(tr("Pin threads to fast cores", "线程绑定大核"),
+                tr("The game's busiest threads stay on the phone's fastest cores. Turn it off if the phone heats up a lot or "
+                        + "Android complains. Takes effect on the next start.", "游戏最繁忙的线程固定在手机最快的核心上。如果手机严重发热或系统报错可以关闭。下次启动生效。"),
+                "sin_afinidad", true);
+        flag(tr("Hardware video decoding", "硬件视频解码"),
+                tr("Cutscene videos decoded by the phone's video hardware instead of the CPU. Lighter on the CPU; on some "
+                        + "phones the first frame of a video showed black. Takes effect on the next video.", "过场视频使用手机的视频硬件解码而不是 CPU。CPU 负担更小；部分手机视频第一帧会显示黑屏。下一个视频生效。"),
+                "video_hw", false);
+    }
+
+    private void buildDebug() {
+        header(tr("Debug", "调试"));
+        flag(tr("Verbose log", "详细日志"),
+                tr("log.txt line by line (read it while the game runs, and nothing is lost if it crashes) with more "
+                        + "detail and a stack dump every 15 s. Slower: for bug reports. Takes effect on the next start.",
+                        "逐行写入 log.txt（游戏运行时可读取，崩溃时不丢失），信息更详细，并每 15 秒转储一次调用栈。会变慢，用于错误报告。下次启动生效。"),
+                "registro", false);
+        exclusive(tr("Controller face buttons", "手柄面键布局"),
+                tr("How A, B, X and Y are read. Automatic: by position on most controllers (Android's way), and on a "
+                        + "Retroid as its Xbox / Retro mode says. Change it if A and B come out swapped.",
+                        "A、B、X、Y 的读取方式。自动：多数手柄按位置读取（Android 的方式），Retroid 按其 Xbox / Retro 模式读取。若 A、B 颠倒可更改。"),
+                new String[] {tr("Automatic", "自动"), tr("By position (Xbox)", "按位置（Xbox）"), tr("By name (Nintendo)", "按名称（任天堂）")},
+                new String[] {null, "botones_xbox", "botones_retro"});
+        action(tr("Save bug report", "保存错误报告"),
+                tr("Puts log.txt, the last session's log and the settings in Download/mhs2-report.zip, to attach to an "
+                        + "issue on GitHub.", "将 log.txt、上次会话的日志和设置保存到 Download/mhs2-report.zip，可附加到 GitHub issue。"),
+                this::saveReport);
+        if (reportStatus != null) note(reportStatus);
+    }
+
+    private void buildTouch() {
+        header(tr("Touch controls", "触控"));
+        toggle(tr("On-screen controls", "显示虚拟手柄"),
+                tr("The buttons, sticks and the gear over the game. Off, they are all hidden: Back opens the settings.", "在游戏画面上显示按键、摇杆和齿轮按钮。关闭后全部隐藏，可用返回键打开设置。"),
+                () -> cfg.touchOn ? 1 : 0, v -> cfg.touchOn = v != 0);
+        number(tr("Opacity", "不透明度"), tr("How much of the game shows through the controls.", "调整透过控件看到游戏画面的程度。"), 20, 100, 5, " %", () -> cfg.opacity, v -> cfg.opacity = v);
+        number(tr("Size", "大小"), tr("All controls at once. Each one also has its own, in Edit layout.", "统一调整所有控件大小。可在「编辑布局」中单独调整各个控件。"), 60, 160, 5, " %", () -> cfg.size,
+                v -> cfg.size = v);
+        choice(tr("Touch vibration", "触控振动"), tr("A short tap of the phone when an on-screen control is pressed. (The controller's is under Controller.)", "按下屏幕控件时手机的短暂振动。（手柄振动在「实体手柄」中设置。）"),
+                new String[] {tr("Off", "关"), tr("Light", "弱"), tr("Medium", "中"), tr("Strong", "强")},
+                () -> cfg.vibration, v -> {
+                    cfg.vibration = v;
+                    activity.tick();
+                });
+        toggle(tr("Slide between buttons", "滑动切换按键"),
+                tr("A finger moving from one button to another lets go of the first and presses the second, without lifting.", "手指从一个按键滑到另一个时，松开前一个并按下后一个，无需抬手。"),
+                () -> cfg.slide ? 1 : 0, v -> cfg.slide = v != 0);
+        toggle(tr("Camera swipe", "滑动转动视角"),
+                tr("Dragging a finger on the game, away from the controls, turns the camera, as in a phone game. A tap still "
+                        + "goes to the game's touch screen. If you'd rather use the right stick, show it below and turn "
+                        + "this off.", "在控件以外的区域拖动可转动镜头；轻点仍传给游戏触屏。也可以在布局中显示右摇杆并关闭此项。"),
+                () -> cfg.cameraSwipe ? 1 : 0, v -> {
+                    cfg.cameraSwipe = v != 0;
+                    build();  // (the camera warning at the end of the page)
+                });
+        number(tr("Swipe speed", "滑动速度"), tr("How far the camera turns for the same drag.", "相同拖动距离对应的镜头转动幅度。"), 25, 300, 25, " %", () -> cfg.swipeSpeed,
+                v -> cfg.swipeSpeed = v);
+        number(tr("Stick dead zone", "摇杆死区"),
+                tr("How far a touch stick moves from its centre before it counts.", "虚拟摇杆离开中心多远后开始响应。"), 0, 30, 1, " %",
+                () -> cfg.touchDeadzone, v -> cfg.touchDeadzone = v);
+        toggle(tr("Tap a stick: L3 / R3", "轻点摇杆触发 L3 / R3"),
+                tr("A short tap on a stick, without moving it, presses it (L3 left, R3 right). Their own buttons are there too.", "轻点未移动的左、右摇杆可分别触发 L3、R3，也可使用独立按键。"),
+                () -> cfg.stickPress ? 1 : 0, v -> cfg.stickPress = v != 0);
+        action(tr("Edit layout", "编辑布局"),
+                tr("Drag each control where you want it. At the top: its size, hide or show it, and back to the original.", "拖动控件以调整位置。顶部可更改大小、隐藏或显示控件，以及恢复默认布局。"),
+                () -> {
+                    dialog.dismiss();
+                    activity.startEditing();
+                });
+        action(tr("Export layout", "导出布局"), tr("Saves the whole touch layout to a file: where each control is, its look and pictures, "
+                + "and the added buttons. To keep it, or give it to someone.", "将所有控件的位置、外观、图片，以及添加的按键保存到文件。"), () -> {
+                    dialog.dismiss();
+                    activity.exportLayout();
+                });
+        action(tr("Import layout", "导入布局"), tr("Replaces the touch layout with one from an exported file (from this phone or another: "
+                + "places follow the screen).", "用导出的文件替换当前触控布局。可从其他设备导入，位置会按屏幕比例调整。"), () -> {
+                    dialog.dismiss();
+                    activity.importLayout();
+                });
+        action(tr("Reset layout", "重置布局"),
+                tr("The traditional layout, every control in its place and at its size.", "将所有控件恢复到默认位置与大小。"),
+                () -> {
+                    cfg.resetLayout();
+                    changed();
+                    build();
+                });
+
+        // (showing and hiding each control is in Edit layout: Hide / Show on the chosen one)
+        if (!cfg.shown[Controls.Ctl.RSTICK.ordinal()] && !cfg.cameraSwipe)
+            note(tr("The right stick is hidden and camera swipe is off: nothing on the screen turns the camera. Show the stick "
+                    + "in Edit layout, or turn camera swipe on.", "右摇杆已隐藏，滑动视角也已关闭。若要用触屏转动镜头，请在编辑布局中显示右摇杆，或开启滑动视角。"));
+    }
+
+    private void buildController() {
+        header(tr("Controller", "实体手柄"));
+        number(tr("Dead zone", "死区"), tr("How far a controller stick moves before it counts (both sticks).", "实体手柄左右摇杆离开中心多远后开始响应。"), 0, 40, 1, " %",
+                () -> cfg.padDeadzone, v -> cfg.padDeadzone = v);
+        number(tr("Analog triggers", "模拟扳机"),
+                tr("How far an analog trigger travels before it presses ZL / ZR.", "实体扳机按下多少行程后触发 ZL / ZR。"), 10, 90, 5, " %",
+                () -> cfg.trigger, v -> cfg.trigger = v);
+        choice(tr("Right stick", "右摇杆"),
+                tr("Which axes the right stick is read from. By controller: Z/RZ on Android and Xbox pads, RX/RY (with the "
+                        + "triggers on Z/RZ) on many generic ones. Change it if the camera won't move or moves on its own.", "选择读取右摇杆的轴。自动模式下，Android 和 Xbox 手柄使用 Z/RZ，部分通用手柄使用 RX/RY。镜头不动或自行移动时可调整。"),
+                new String[] {tr("By controller", "按手柄识别"), "Z / RZ", "RX / RY"}, () -> cfg.rightAxes,
+                v -> cfg.rightAxes = v);
+
+        toggle(tr("Hide touch controls when a controller is connected", "连接手柄时隐藏触控按键"),
+                tr("The on-screen buttons and sticks go away while a controller is connected and come back when it's unplugged. "
+                        + "Touch the screen to bring them back meanwhile. The gear stays.",
+                        "连接手柄时隐藏屏幕按键和摇杆，拔出后恢复。期间触摸屏幕可临时显示。齿轮按钮保留。"),
+                () -> cfg.hideOnPad ? 1 : 0, v -> cfg.hideOnPad = v != 0);
+        String padName = GameActivity.controllerConnected();
+        note(padName != null ? tr("Connected now: ", "当前已连接：") + padName
+                             : tr("No controller is connected right now.", "当前未连接手柄。"));
+
+        header(tr("Haptic feedback", "手柄震动"));
+        number(tr("Strength", "强度"), tr("How strongly the controller vibrates, as a share of the game's own vibration: 100 is as the game "
+                + "asks, 0 turns it off. Raise it if your controller's motors feel weak.", "手柄震动相对于游戏原始震动的强度：100 为游戏原值，0 为关闭。若手柄马达偏弱可调高。"),
+                0, 200, 10, " %", () -> cfg.rumble, v -> cfg.rumble = v);
+        toggle(tr("Vibrate the phone", "手机震动"), tr("When no controller with a motor is connected, play the game's vibration on the phone itself.", "未连接带马达的手柄时，用手机自身播放游戏的震动。"),
+                () -> cfg.rumblePhone ? 1 : 0, v -> cfg.rumblePhone = v == 1);
+        action(tr("Test vibration", "测试震动"), tr("A short pulse on the connected controller at this strength.", "以当前强度让已连接的手柄短暂震动一下。"), () -> {
+            if (!activity.rumbleTest())
+                android.widget.Toast.makeText(activity, tr("No controller with a vibration motor found.", "未找到带震动马达的手柄。"),
+                        android.widget.Toast.LENGTH_SHORT).show();
+        });
+        note(tr("Needs a controller Android can vibrate: wired and many Bluetooth ones, and on Android 12 and up the Xbox and "
+                + "PlayStation pads with both motors. The phone's own vibration for the touch controls is under Touch controls.",
+                "需要 Android 能驱动震动的手柄：有线手柄、多数蓝牙手柄；Android 12 及以上还支持 Xbox / PlayStation 双马达手柄。触控时手机自身的振动在「触控」中设置。"));
+
+        header(tr("Button mapping", "按键映射"));
+        note(tr("Tap a Switch button, then press the controller button you want for it. Everything else keeps its usual "
+                + "place. To swap two buttons, map each one to the other.", "点按一个 Switch 按键，再按要绑定的实体手柄按键。要交换两个键，需分别映射。"));
+        for (int i = 0; i < Controls.BUTTONS.length; i++) {
+            final int b = i;
+            String value = cfg.mapKey[i] == 0 ? tr("Default", "默认") : Controls.keyName(cfg.mapKey[i]);
+            row(mapNames[i], value, tr("The controller button that presses ", "选择用于触发游戏中 ") + mapNames[i] + tr(" in the game.", "的实体按键。"),
+                    v -> captureKey(b), false);
+        }
+        row(tr("Reset mapping", "重置映射"), "", tr("Every controller button back to its usual place.", "恢复所有实体手柄按键的默认映射。"), v -> {
+            Arrays.fill(cfg.mapKey, 0);
+            changed();
+            build();
+        }, false);
+
+        header(tr("Custom bindings", "自定义绑定"));
+        note(tr("A controller key (or two controller buttons held together) that presses one or several console buttons at "
+                + "once. These are the controller's own: they don't show on the screen and have nothing to do with the touch "
+                + "controls or their layout.", "用手柄的某个键（或同时按住两个手柄键）一次按下一个或多个 Switch 按键。这些仅属于手柄，不会显示在屏幕上，与触控及其布局无关。"));
+        boolean any = false;
+        for (int i = 0; i < Controls.BINDS; i++) {
+            if (cfg.bindButtons[i] == 0) continue;
+            any = true;
+            final int k = i;
+            row(cfg.bindName(k), bindValue(k), tr("Change the buttons it presses, or the controller key or buttons that fire it.", "更改要按下的按键，或触发它的手柄按键。"),
+                    v -> editBinding(k), false);
+        }
+        if (!any) note(tr("None yet.", "暂无。"));
+        action(tr("+ Add button / combo", "+ 添加按键 / 组合键"), tr("A new binding: pick the console buttons to press, then the controller key that does it.", "新建绑定：先选要按下的 Switch 按键，再选触发它的手柄按键。"), () -> {
+            int j = cfg.freeBind();
+            if (j < 0)
+                android.widget.Toast.makeText(activity, tr("All the slots are used: delete one first.", "槽位已满，请先删除一个。"),
+                        android.widget.Toast.LENGTH_SHORT).show();
+            else editBinding(j);
+        });
+    }
+
+    // What fires a custom binding, for its row in the list
+    private String bindValue(int k) {
+        StringBuilder sb = new StringBuilder();
+        if (cfg.bindKey[k] != 0) sb.append(tr("key: ", "键位：")).append(Controls.keyName(cfg.bindKey[k]));
+        if (cfg.bindPad[k] != 0) {
+            if (sb.length() > 0) sb.append("  ·  ");
+            sb.append(tr("pad: ", "手柄：")).append(Controls.names(cfg.bindPad[k]));
+        }
+        return sb.length() == 0 ? tr("not fired by anything yet", "尚未设置触发键") : sb.toString();
+    }
+
+    private String[] mappingNames() {
+        return new String[] {"A", "B", "X", "Y", "L", "R", "ZL", "ZR", tr("+ (Plus)", "+（加号）"), tr("− (Minus)", "−（减号）"),
+        tr("L3 (left stick press)", "L3（按下左摇杆）"), tr("R3 (right stick press)", "R3（按下右摇杆）"), tr("D-pad up", "方向键上"), tr("D-pad down", "方向键下"), tr("D-pad left", "方向键左"), tr("D-pad right", "方向键右"),
+        tr("Left stick up", "左摇杆向上"), tr("Left stick down", "左摇杆向下"), tr("Left stick left", "左摇杆向左"), tr("Left stick right", "左摇杆向右"), tr("Right stick up", "右摇杆向上"), tr("Right stick down", "右摇杆向下"),
+        tr("Right stick left", "右摇杆向左"), tr("Right stick right", "右摇杆向右")};
+    }
+
+    // ---- button mapping -------------------------------------------------------------------------------------------------
+
+    // Waits for one controller button (or an analog trigger, or a hat direction) and maps it to Controls.BUTTONS[b]
+    private void captureKey(int b) {
+        captureKey(mapNames[b], cfg.mapKey[b], key -> {
+            for (int i = 0; i < cfg.mapKey.length; i++)
+                if (cfg.mapKey[i] == key) cfg.mapKey[i] = 0;  // (one controller button, one Switch button)
+            cfg.mapKey[b] = key;
+        });
+    }
+
+    // The same for anything a key is mapped to: set gets the key pressed, or 0 for Default (none)
+    private void captureKey(String what, int current, IntConsumer set) {
+        final Dialog d = new Dialog(activity);
+        d.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout box = new LinearLayout(activity);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(16), dp(12), dp(16), dp(14));
+        box.setBackground(plate(PANEL, 2, 0));
+        TextView title = text(tr("Map ", "映射 ") + what, 20, GOLD, true);
+        title.setTypeface(Typeface.create(Typeface.SERIF, Typeface.BOLD));
+        box.addView(title);
+        box.addView(rule(RED, 2));
+        box.addView(rule(GREEN, 1));
+        TextView ask = text(tr("Press the controller button or keyboard key for ", "请按下要绑定到以下功能的实体手柄或键盘按键：") + what + ".", 16, CREAM, false);
+        ask.setPadding(0, dp(12), 0, dp(4));
+        box.addView(ask);
+        box.addView(text(current == 0 ? tr("Now: none of its own", "当前未绑定") : tr("Now: ", "当前：") + Controls.keyName(current), 14, DIM, false));
+
+        final boolean[] done = {false};
+        final IntConsumer take = key -> {
+            if (done[0]) return;
+            done[0] = true;
+            set.accept(key);
+            d.dismiss();
+            changed();
+            build();
+        };
+        d.setOnKeyListener((dialog, keyCode, ev) -> {
+            // (a controller's, or a physical keyboard's: not the on-screen one's)
+            boolean pad = (ev.getSource() & (InputDevice.SOURCE_GAMEPAD | InputDevice.SOURCE_JOYSTICK
+                    | InputDevice.SOURCE_DPAD | InputDevice.SOURCE_KEYBOARD)) != 0 && ev.getDevice() != null
+                    && !ev.getDevice().isVirtual();
+            if (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) return false;
+            if (!pad) return keyCode != KeyEvent.KEYCODE_BACK;  // (the back gesture still closes it)
+            if (ev.getAction() == KeyEvent.ACTION_UP && ev.getRepeatCount() == 0) take.accept(keyCode);
+            return true;  // (on release, so the press doesn't also reach the menu)
+        });
+        // Analog triggers and hats send motion, not keys: they're mapped as the keys they stand for
+        box.setFocusable(true);
+        box.setFocusableInTouchMode(true);
+        box.setOnGenericMotionListener((v, ev) -> {
+            if ((ev.getSource() & InputDevice.SOURCE_JOYSTICK) == 0) return false;
+            float lt = Math.max(ev.getAxisValue(MotionEvent.AXIS_LTRIGGER), ev.getAxisValue(MotionEvent.AXIS_BRAKE));
+            float rt = Math.max(ev.getAxisValue(MotionEvent.AXIS_RTRIGGER), ev.getAxisValue(MotionEvent.AXIS_GAS));
+            float hx = ev.getAxisValue(MotionEvent.AXIS_HAT_X), hy = ev.getAxisValue(MotionEvent.AXIS_HAT_Y);
+            if (lt > 0.6f) take.accept(KeyEvent.KEYCODE_BUTTON_L2);
+            else if (rt > 0.6f) take.accept(KeyEvent.KEYCODE_BUTTON_R2);
+            else if (hy < -0.5f) take.accept(KeyEvent.KEYCODE_DPAD_UP);
+            else if (hy > 0.5f) take.accept(KeyEvent.KEYCODE_DPAD_DOWN);
+            else if (hx < -0.5f) take.accept(KeyEvent.KEYCODE_DPAD_LEFT);
+            else if (hx > 0.5f) take.accept(KeyEvent.KEYCODE_DPAD_RIGHT);
+            return true;
+        });
+
+        LinearLayout buttons = new LinearLayout(activity);
+        buttons.setPadding(0, dp(14), 0, 0);
+        TextView usual = button(tr("Default", "默认"), false);
+        usual.setOnClickListener(v -> {
+            done[0] = true;
+            set.accept(0);
+            d.dismiss();
+            changed();
+            build();
+        });
+        TextView cancel = button(tr("Cancel", "取消"), true);
+        cancel.setOnClickListener(v -> {
+            done[0] = true;
+            d.dismiss();
+        });
+        LinearLayout.LayoutParams half = new LinearLayout.LayoutParams(0, dp(46), 1);
+        half.setMargins(dp(4), 0, dp(4), 0);
+        buttons.addView(usual, half);
+        buttons.addView(cancel, new LinearLayout.LayoutParams(half));
+        box.addView(buttons);
+
+        d.setContentView(box);
+        Window w = d.getWindow();
+        if (w != null) {
+            w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            DisplayMetrics m = activity.getResources().getDisplayMetrics();
+            w.setLayout(Math.min(dp(520), (int) (m.widthPixels * 0.7f)), ViewGroup.LayoutParams.WRAP_CONTENT);
+        }
+        d.show();
+        box.requestFocus();
+    }
+
+    // ---- the layout editor's Edit: one control -------------------------------------------------------------------------
+
+    // Its size and opacity (sliders), its colour, edge and a picture; the shape too but for the d-pad's (a stick's is
+    // its base's), an icon and a label for a button or the menu; and for a button tap to hold, and a combo's buttons
+    // or a copy of a console button as a new one (a combo of that button alone, so a controller button can fire it too)
+    void editControl(Controls.Ctl c) {
+        final int k = c.ordinal();
+        final Dialog d = new Dialog(activity);
+        d.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout box = new LinearLayout(activity);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(16), dp(12), dp(16), dp(14));
+        box.setBackground(plate(PANEL, 2, 0));
+        TextView title = text(cfg.name(c), 20, GOLD, true);
+        title.setTypeface(Typeface.create(Typeface.SERIF, Typeface.BOLD));
+        box.addView(title);
+        box.addView(rule(RED, 2));
+        box.addView(rule(GREEN, 1));
+
+        final TextView sizeValue = text("", 16, GOLD, false);
+        Runnable showSize = () -> sizeValue.setText(Math.round(cfg.place[k][2] * 100) + " %");
+        showSize.run();
+        box.addView(rowView(tr("Size", "大小"), sizeValue, tr("This control's size, on top of the size of all of them (Touch controls).", "在全局触控大小基础上调整此控件的大小。")));
+        SeekBar size = new SeekBar(activity);
+        size.setMax(200);  // (50 % to 250 %)
+        size.setProgress(Math.round(cfg.place[k][2] * 100) - 50);
+        size.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar bar, int value, boolean user) {
+                if (!user) return;
+                cfg.place[k][2] = (value + 50) / 100f;
+                showSize.run();
+                changed();
+            }
+            @Override public void onStartTrackingTouch(SeekBar bar) {}
+            @Override public void onStopTrackingTouch(SeekBar bar) {}
+        });
+        size.setPadding(dp(16), dp(10), dp(16), dp(10));
+        goldBar(size);
+        box.addView(size);
+
+        final TextView alphaValue = text("", 16, GOLD, false);
+        Runnable showAlpha = () -> alphaValue.setText(cfg.alpha[k] + " %");
+        showAlpha.run();
+        box.addView(rowView(tr("Opacity", "不透明度"), alphaValue, tr("This control's opacity, as a share of the opacity of all of them.", "相对于全局不透明度调整此控件的不透明度。")));
+        SeekBar alpha = new SeekBar(activity);
+        alpha.setMax(90);  // (10 % to 100 %)
+        alpha.setProgress(cfg.alpha[k] - 10);
+        alpha.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar bar, int value, boolean user) {
+                if (!user) return;
+                cfg.alpha[k] = value + 10;
+                showAlpha.run();
+                changed();
+            }
+            @Override public void onStartTrackingTouch(SeekBar bar) {}
+            @Override public void onStopTrackingTouch(SeekBar bar) {}
+        });
+        alpha.setPadding(dp(16), dp(10), dp(16), dp(10));
+        goldBar(alpha);
+        box.addView(alpha);
+
+        final boolean button = Controls.isButton(c), stick = Controls.isStick(c),
+                menu = c == Controls.Ctl.MENU || c == Controls.Ctl.MOD;
+        if (c != Controls.Ctl.DPAD)
+            box.addView(pickRow(tr("Shape", "形状"), chinese ? new String[]{"默认", "圆形", "圆角方形", "方形"} : Controls.SHAPES, () -> cfg.shape[k], v -> cfg.shape[k] = v,
+                    stick ? tr("The stick's base. Its own: the usual circle.", "摇杆底座的形状。默认使用圆形。")
+                          : tr("Its own: the usual look (a combo of one button looks like that button).", "默认使用原有外观，单键组合与对应的按键外观一致。")));
+        if (button || menu)
+            box.addView(pickRow(tr("Icon", "图标"), chinese ? new String[]{"无（文字）", "上箭头", "下箭头", "左箭头", "右箭头", "星形", "菱形", "盾牌", "刀刃", "准星", "短横线"} : Controls.ICONS, () -> cfg.icon[k], v -> cfg.icon[k] = v,
+                    menu ? (c == Controls.Ctl.MOD ? tr("An icon instead of MOD.", "用图标替换 MOD 文字。") : tr("An icon instead of the gear.", "用图标替换齿轮。")) : tr("An icon instead of the button's letters.", "用图标替换按键文字。")));
+        final TextView edgeValue = text("", 16, GOLD, false);
+        Runnable showEdge = () -> edgeValue.setText(cfg.outline[k] == 0 ? tr("None", "无") : cfg.outline[k] + " %");
+        showEdge.run();
+        box.addView(rowView(tr("Outline", "描边"), edgeValue, tr("The width of its bronze edge (0: none).", "铜色边框宽度，0 表示无边框。")));
+        SeekBar edge = new SeekBar(activity);
+        edge.setMax(300);
+        edge.setProgress(cfg.outline[k]);
+        edge.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar bar, int value, boolean user) {
+                if (!user) return;
+                cfg.outline[k] = value;
+                showEdge.run();
+                changed();
+            }
+            @Override public void onStartTrackingTouch(SeekBar bar) {}
+            @Override public void onStopTrackingTouch(SeekBar bar) {}
+        });
+        edge.setPadding(dp(16), dp(10), dp(16), dp(10));
+        goldBar(edge);
+        box.addView(edge);
+        box.addView(pickRow(tr("Colour", "颜色"), chinese ? new String[]{"酒红（游戏默认）", "黑色", "深红", "藏蓝", "墨绿", "紫色", "灰蓝", "透明"} : Controls.COLORS, () -> cfg.color[k], v -> cfg.color[k] = v,
+                stick ? tr("The stick's base and knob. Clear: only the edges, the game showing through.", "摇杆底座与摇杆帽的颜色。透明时仅显示轮廓。")
+                      : tr("Its plate. Clear: only its edge, the game showing through.", "按键底色。透明时仅显示轮廓。")));
+        final TextView labelValue = text("", 16, GOLD, false);
+        Runnable showLabel = () -> labelValue.setText(cfg.label[k] == null ? tr("Its own", "默认") : cfg.label[k]);
+        showLabel.run();
+        LinearLayout labelRow = rowView(tr("Label", "标签"), labelValue, tr("Your own text on it instead of ", "输入自定义文字以替换") + (menu ? tr("the gear", "齿轮图标") : tr("its letters", "按键文字"))
+                + tr(" (empty: its own).", "（留空使用默认值）。"));
+        labelRow.setOnClickListener(v -> new TextPrompt(activity, chinese).show(tr("Label", "标签"), tr("Empty for its own", "留空使用默认值"),
+                cfg.label[k] == null ? "" : cfg.label[k], "", 0, 12, false, false, text -> {
+                    if (text == null) return;
+                    cfg.label[k] = text.trim().isEmpty() ? null : text.trim();
+                    showLabel.run();
+                    changed();
+                }));
+        if (button || menu) box.addView(labelRow);
+        final TextView imageValue = text(cfg.image[k] ? tr("Yours  ▾", "自定义  ▾") : tr("None  ▾", "无  ▾"), 16, GOLD, false);
+        LinearLayout imageRow = rowView(tr("Picture", "图像"), imageValue,
+                (stick ? tr("An image of yours as the stick's knob (it moves with your thumb)", "使用自选图片作为随手指移动的摇杆帽")
+                       : tr("An image of yours instead of its drawing", "使用自选图片替换控件图案"))
+                        + tr(", kept with the layout (and in exported layouts). Pressed, it darkens.", "，图片随布局保存和导出。按下时图片会变暗。"));
+        imageRow.setOnClickListener(v -> dropDown(tr("Picture", "图像"), cfg.image[k] ? new String[] {tr("Choose another…", "更换图片…"), tr("Remove", "移除")}
+                                                                            : new String[] {tr("Choose an image…", "选择图片…")}, -1, i -> {
+            if (i == 1) {
+                cfg.clearImage(c);
+                imageValue.setText(tr("None  ▾", "无  ▾"));
+                changed();
+                return;
+            }
+            d.dismiss();
+            activity.pickImage(c, () -> editControl(c));  // (the dialog again, with the picture)
+        }));
+        box.addView(imageRow);
+        box.addView(pickRow(tr("Picture shape", "图片形状"), new String[] {stick ? tr("Cut round", "裁成圆形") : tr("Cut to the button", "裁成按键形状"), tr("The picture's own", "原图比例")},
+                () -> cfg.fit[k] ? 1 : 0, v -> cfg.fit[k] = v != 0,
+                stick ? tr("Cut round: the picture fills the knob, with its edge. The picture's own: only the picture, "
+                        + "in its proportions (the stick still takes touches on its whole base).", "裁成圆形会填满摇杆帽并保留边框。原图比例仅显示图片，整个底座仍可触控。")
+                      : tr("Cut to the control: the picture fills its shape, with its edge. The picture's own: only the "
+                        + "picture, in its proportions, and only where it's drawn takes touches (a see-through "
+                        + "background doesn't).", "裁成按键形状会填满控件并保留边框。按原图比例显示时，只有非透明部分响应触控。")));
+        if (button) {
+            box.addView(pickRow(tr("Tap to hold", "点按锁定"), new String[] {tr("Off", "关"), tr("On", "开")}, () -> cfg.hold[k] ? 1 : 0, v -> cfg.hold[k] = v != 0,
+                    tr("On: a tap presses it and keeps it pressed until the next tap (a small diamond shows it).", "点按一次保持按下，再点一次松开。小菱形表示已锁定。")));
+            if (c.combo()) {
+                LinearLayout r = rowView(tr("Buttons it presses", "要按下的按键"), text("›", 16, GOLD, false),
+                        tr("What a touch of it presses. (A controller button for it: Settings → Controller → Custom bindings.)", "设置触摸它时同时按下的按键。（手柄按键请在「设置 → 实体手柄 → 自定义绑定」中设置。）"));
+                r.setOnClickListener(v -> {
+                    d.dismiss();
+                    editCombo(c.comboIndex());
+                });
+                box.addView(r);
+            } else {
+                LinearLayout r = rowView(tr("Copy as a new button", "复制为新按键"), text("›", 16, GOLD, false),
+                        tr("Adds another ", "添加一个新的 ") + Controls.label(c) + tr(" button, for the touch screen only.", "按键，仅用于触屏。"));
+                r.setOnClickListener(v -> {
+                    int j = cfg.freeCombo();
+                    if (j < 0) return;
+                    Controls.Ctl copy = Controls.Ctl.values()[Controls.Ctl.COMBO1.ordinal() + j];
+                    cfg.combo[j] = cfg.buttons(c);
+                    float[] p = cfg.place[copy.ordinal()];
+                    p[0] = Math.min(0.95f, cfg.place[k][0] + 0.06f);
+                    p[1] = cfg.place[k][1];
+                    p[2] = cfg.place[k][2];
+                    cfg.shown[copy.ordinal()] = true;
+                    cfg.shape[copy.ordinal()] = cfg.shape[k];
+                    cfg.icon[copy.ordinal()] = cfg.icon[k];
+                    cfg.hold[copy.ordinal()] = cfg.hold[k];
+                    cfg.color[copy.ordinal()] = cfg.color[k];
+                    cfg.alpha[copy.ordinal()] = cfg.alpha[k];
+                    cfg.label[copy.ordinal()] = cfg.label[k];
+                    cfg.outline[copy.ordinal()] = cfg.outline[k];
+                    d.dismiss();
+                    changed();
+                });
+                box.addView(r);
+            }
+        }
+
+        TextView ok = button(tr("Done", "完成"), true);
+        ok.setOnClickListener(v -> d.dismiss());
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(46));
+        lp.setMargins(dp(4), dp(10), dp(4), 0);
+        box.addView(ok, lp);
+        ScrollView sv = new ScrollView(activity);
+        sv.addView(box);
+        d.setContentView(sv);
+        Window w = d.getWindow();
+        if (w != null) {
+            w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            DisplayMetrics m = activity.getResources().getDisplayMetrics();
+            w.setLayout(Math.min(dp(560), (int) (m.widthPixels * 0.8f)), ViewGroup.LayoutParams.WRAP_CONTENT);
+        }
+        d.show();
+    }
+
+    private void goldBar(SeekBar bar) {
+        bar.setProgressTintList(ColorStateList.valueOf(GOLD));
+        bar.setProgressBackgroundTintList(ColorStateList.valueOf(EDGE));
+        bar.setThumbTintList(ColorStateList.valueOf(GOLD));
+    }
+
+    // A row in a dialog: its value, and a tap opens the drop-down (two options: flips)
+    private LinearLayout pickRow(String title, String[] options, IntSupplier get, IntConsumer set, String help) {
+        final TextView value = text("", 16, GOLD, false);
+        final boolean many = options.length > 2;
+        Runnable show = () -> value.setText(options[get.getAsInt()] + (many ? "  ▾" : ""));
+        show.run();
+        LinearLayout r = rowView(title, value, help);
+        r.setOnClickListener(v -> {
+            if (!many) {
+                set.accept(1 - get.getAsInt());
+                show.run();
+                changed();
+                return;
+            }
+            dropDown(title, options, get.getAsInt(), i -> {
+                set.accept(i);
+                show.run();
+                changed();
+            });
+        });
+        return r;
+    }
+
+    // ---- combo editor (an added touch button) and binding editor (the controller's) -----------------------------------
+
+    // The console buttons in rows of eight: tap one to add it to mask or take it away
+    private LinearLayout buttonChips(final long[] mask) {
+        LinearLayout grid = new LinearLayout(activity);
+        grid.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout line = null;
+        final TextView[] chips = new TextView[Controls.BUTTONS.length];
+        for (int i = 0; i < Controls.BUTTONS.length; i++) {
+            if (i % 8 == 0) {
+                line = new LinearLayout(activity);
+                grid.addView(line);
+            }
+            final int b = i;
+            TextView chip = text(Controls.NAMES[i], 16, CREAM, true);
+            chip.setGravity(Gravity.CENTER);
+            chip.setOnClickListener(v -> {
+                mask[0] ^= Controls.BUTTONS[b];
+                paintChip(chips[b], (mask[0] & Controls.BUTTONS[b]) != 0);
+            });
+            chips[i] = chip;
+            paintChip(chip, (mask[0] & Controls.BUTTONS[i]) != 0);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(44), 1);
+            lp.setMargins(dp(3), dp(3), dp(3), dp(3));
+            line.addView(chip, lp);
+        }
+        return grid;
+    }
+
+    private void showDialog(Dialog d, LinearLayout box) {
+        d.setContentView(box);
+        Window w = d.getWindow();
+        if (w != null) {
+            w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            DisplayMetrics m = activity.getResources().getDisplayMetrics();
+            w.setLayout(Math.min(dp(620), (int) (m.widthPixels * 0.85f)), ViewGroup.LayoutParams.WRAP_CONTENT);
+        }
+        d.show();
+    }
+
+    // An added touch button's buttons. Touch only: its controller button is a custom binding (Settings → Controller).
+    void editCombo(int k) {
+        final Dialog d = new Dialog(activity);
+        d.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout box = new LinearLayout(activity);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(16), dp(12), dp(16), dp(14));
+        box.setBackground(plate(PANEL, 2, 0));
+        TextView title = text(cfg.comboName(k), 20, GOLD, true);
+        title.setTypeface(Typeface.create(Typeface.SERIF, Typeface.BOLD));
+        box.addView(title);
+        box.addView(rule(RED, 2));
+        box.addView(rule(GREEN, 1));
+        box.addView(text(tr("The buttons it presses:", "同时按下的按键"), 14, DIM, false));
+        final long[] mask = {cfg.combo[k]};
+        box.addView(buttonChips(mask));
+        box.addView(text(tr("For the touch screen only. A controller button that does this is a custom binding: Settings → Controller.",
+                "仅用于触屏。若要用手柄按键触发，请在「设置 → 实体手柄 → 自定义绑定」中添加。"), 13, DIM, false));
+
+        LinearLayout buttons = new LinearLayout(activity);
+        buttons.setPadding(0, dp(10), 0, 0);
+        TextView clear = button(tr("Clear", "清除"), false);
+        clear.setOnClickListener(v -> {
+            cfg.combo[k] = 0;
+            d.dismiss();
+            changed();
+            build();
+        });
+        TextView ok = button(tr("Save", "保存"), true);
+        ok.setOnClickListener(v -> {
+            cfg.combo[k] = mask[0];
+            d.dismiss();
+            changed();
+            build();
+        });
+        LinearLayout.LayoutParams half = new LinearLayout.LayoutParams(0, dp(46), 1);
+        half.setMargins(dp(4), 0, dp(4), 0);
+        buttons.addView(clear, half);
+        buttons.addView(ok, new LinearLayout.LayoutParams(half));
+        box.addView(buttons);
+        showDialog(d, box);
+    }
+
+    // A custom binding of the controller (Settings → Controller): the console buttons it presses, and what fires it: a
+    // controller or keyboard key, and/or a pair of controller buttons held together. Nothing is written until Save.
+    void editBinding(int k) {
+        final boolean existing = cfg.bindButtons[k] != 0;
+        final Dialog d = new Dialog(activity);
+        d.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout box = new LinearLayout(activity);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(16), dp(12), dp(16), dp(14));
+        box.setBackground(plate(PANEL, 2, 0));
+        TextView title = text(existing ? cfg.bindName(k) : tr("New binding", "新建绑定"), 20, GOLD, true);
+        title.setTypeface(Typeface.create(Typeface.SERIF, Typeface.BOLD));
+        box.addView(title);
+        box.addView(rule(RED, 2));
+        box.addView(rule(GREEN, 1));
+        box.addView(text(tr("The buttons it presses:", "同时按下的按键"), 14, DIM, false));
+        final long[] mask = {cfg.bindButtons[k]};
+        final long[] pad = {cfg.bindPad[k]};
+        final int[] key = {cfg.bindKey[k]};
+        box.addView(buttonChips(mask));
+
+        // a controller or keyboard key of any kind (pressed to pick it)
+        final TextView keyValue = text("", 16, GOLD, false);
+        LinearLayout keyRow = rowView(tr("Controller key", "手柄按键"), keyValue,
+                tr("Any key of a controller or keyboard: tap, then press it.", "手柄或键盘的任意键：点选后按下该键。"));
+        final Runnable showKey = () -> keyValue.setText((key[0] == 0 ? tr("None", "无") : Controls.keyName(key[0])) + "  ›");
+        showKey.run();
+        keyRow.setOnClickListener(v -> captureKey(tr("this binding", "此绑定"), key[0], picked -> {
+            key[0] = picked;
+            showKey.run();
+        }));
+        box.addView(keyRow);
+
+        // or a button (or two together) of the controller, from a drop-down
+        final TextView padValue = text("", 16, GOLD, false);
+        LinearLayout padRow = rowView(tr("Controller buttons", "手柄组合键"), padValue,
+                tr("One button, or two held together (L3 + R3, ZL + ZR…).", "单个按键，或同时按住两个（L3 + R3、ZL + ZR 等）。"));
+        final Runnable showPad = () -> padValue.setText((pad[0] == 0 ? tr("None", "无") : Controls.names(pad[0])) + "  ▾");
+        showPad.run();
+        padRow.setOnClickListener(v -> {
+            int at = 0;
+            final String[] names = new String[Controls.PAD_TRIGGERS.length];
+            for (int i = 0; i < names.length; i++) {
+                if (Controls.PAD_TRIGGERS[i] == pad[0]) at = i;
+                names[i] = Controls.PAD_TRIGGERS[i] == 0 ? tr("None", "无") : Controls.names(Controls.PAD_TRIGGERS[i]);
+            }
+            dropDown(tr("Controller buttons", "手柄组合键"), names, at, i -> {
+                pad[0] = Controls.PAD_TRIGGERS[i];
+                showPad.run();
+            });
+        });
+        box.addView(padRow);
+
+        LinearLayout buttons = new LinearLayout(activity);
+        buttons.setPadding(0, dp(10), 0, 0);
+        TextView remove = button(existing ? tr("Delete", "删除") : tr("Cancel", "取消"), false);
+        remove.setOnClickListener(v -> {
+            if (existing) cfg.removeBind(k);
+            d.dismiss();
+            changed();
+            build();
+        });
+        TextView ok = button(tr("Save", "保存"), true);
+        ok.setOnClickListener(v -> {
+            if (mask[0] == 0 || (key[0] == 0 && pad[0] == 0)) {
+                android.widget.Toast.makeText(activity, mask[0] == 0
+                        ? tr("Pick at least one button to press.", "请至少选择一个要按下的按键。")
+                        : tr("Pick a controller key or buttons that fire it.", "请选择触发它的手柄按键。"), android.widget.Toast.LENGTH_SHORT).show();
+                return;
+            }
+            if (key[0] != 0)
+                for (int j = 0; j < Controls.BINDS; j++)
+                    if (j != k && cfg.bindKey[j] == key[0]) cfg.bindKey[j] = 0;  // (one key, one of them)
+            cfg.bindButtons[k] = mask[0];
+            cfg.bindPad[k] = pad[0];
+            cfg.bindKey[k] = key[0];
+            d.dismiss();
+            changed();
+            build();
+        });
+        LinearLayout.LayoutParams half = new LinearLayout.LayoutParams(0, dp(46), 1);
+        half.setMargins(dp(4), 0, dp(4), 0);
+        buttons.addView(remove, half);
+        buttons.addView(ok, new LinearLayout.LayoutParams(half));
+        box.addView(buttons);
+        showDialog(d, box);
+    }
+
+    private void paintChip(TextView chip, boolean on) {
+        chip.setTextColor(on ? 0xFF281010 : CREAM);
+        chip.setBackground(plate(on ? GOLD : ROW, 1, 4));
+    }
+
+    // ---- rows -----------------------------------------------------------------------------------------------------------
+
+    private void header(String title) {
+        TextView t = text(title, 18, GOLD, true);
+        t.setTypeface(Typeface.create(Typeface.SERIF, Typeface.BOLD));
+        t.setPadding(dp(4), dp(16), 0, dp(4));
+        list.addView(t);
+        View line = rule(EDGE, 1);
+        list.addView(line);
+    }
+
+    private void note(String s) {
+        TextView t = text(s, 13, DIM, false);
+        t.setPadding(dp(4), dp(6), dp(4), dp(2));
+        list.addView(t);
+    }
+
+    // A row: title on the left, value and "?" on the right; a tap calls click(+1)
+    private TextView row(String title, String value, String help, IntConsumer click, boolean steppers) {
+        TextView v = text(value, 16, GOLD, false);
+        LinearLayout r = rowView(title, v, help);
+        r.setOnClickListener(x -> click.accept(1));
+        list.addView(r);
+        return v;
+    }
+
+    private LinearLayout rowView(String title, TextView value, String help) {
+        LinearLayout outer = new LinearLayout(activity);
+        outer.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams olp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        olp.setMargins(0, dp(4), 0, 0);
+        outer.setLayoutParams(olp);
+        outer.setBackground(plate(ROW, 1, 2));
+        LinearLayout r = new LinearLayout(activity);
+        r.setGravity(Gravity.CENTER_VERTICAL);
+        r.setPadding(dp(14), dp(10), dp(8), dp(10));
+        TextView t = text(title, 16, CREAM, false);
+        r.addView(t, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        value.setPadding(dp(8), 0, dp(8), 0);
+        r.addView(value);
+        final TextView helpText = text(help, 13, DIM, false);
+        helpText.setPadding(dp(14), 0, dp(14), dp(10));
+        helpText.setVisibility(View.GONE);
+        TextView q = text("?", 15, GOLD, true);
+        q.setGravity(Gravity.CENTER);
+        GradientDrawable ring = new GradientDrawable();
+        ring.setShape(GradientDrawable.OVAL);
+        ring.setStroke(dp(1), EDGE);
+        q.setBackground(ring);
+        q.setOnClickListener(x -> helpText.setVisibility(helpText.getVisibility() == View.GONE ? View.VISIBLE : View.GONE));
+        r.addView(q, new LinearLayout.LayoutParams(dp(30), dp(30)));
+        outer.addView(r);
+        outer.addView(helpText);
+        return outer;
+    }
+
+    private void toggle(String title, String help, IntSupplier get, IntConsumer set) {
+        String[] onOff = {tr("Off", "关"), tr("On", "开")};
+        choice(title, help, onOff, get, set);
+    }
+
+    // Two options (on / off): a tap flips it. More than two: a drop-down with the current one highlighted.
+    private void choice(String title, String help, String[] options, IntSupplier get, IntConsumer set) {
+        final TextView[] value = new TextView[1];
+        final boolean list = options.length > 2;
+        value[0] = row(title, options[get.getAsInt()] + (list ? "  ▾" : ""), help, step -> {
+            if (!list) {
+                set.accept((get.getAsInt() + step) % options.length);
+                value[0].setText(options[get.getAsInt()]);
+                changed();
+                return;
+            }
+            dropDown(title, options, get.getAsInt(), i -> {
+                set.accept(i);
+                value[0].setText(options[get.getAsInt()] + "  ▾");
+                changed();
+            });
+        }, false);
+    }
+
+    // The drop-down: a panel like the menu itself, with a title, the X and one row per option (current one in gold)
+    private void dropDown(String title, String[] options, int current, IntConsumer pick) {
+        final Dialog d = new Dialog(activity);
+        d.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout root = new LinearLayout(activity);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackground(plate(PANEL, 2, 0));
+        LinearLayout top = new LinearLayout(activity);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        top.setPadding(dp(16), dp(8), dp(8), dp(8));
+        TextView t = text("◆  " + title, 18, GOLD, true);
+        t.setTypeface(Typeface.create(Typeface.SERIF, Typeface.BOLD));
+        TextView close = text("✕", 20, CREAM, false);
+        close.setPadding(dp(12), dp(2), dp(12), dp(2));
+        close.setBackground(plate(0xFF1A0C09, 1, 2));
+        close.setOnClickListener(v -> d.dismiss());
+        top.addView(t, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        top.addView(close);
+        root.addView(top);
+        root.addView(rule(RED, 2));
+        root.addView(rule(GREEN, 1));
+        LinearLayout items = new LinearLayout(activity);
+        items.setOrientation(LinearLayout.VERTICAL);
+        items.setPadding(dp(10), dp(6), dp(10), dp(10));
+        for (int i = 0; i < options.length; i++) {
+            final int k = i;
+            final boolean on = i == current;
+            LinearLayout r = new LinearLayout(activity);
+            r.setGravity(Gravity.CENTER_VERTICAL);
+            r.setPadding(dp(14), dp(12), dp(14), dp(12));
+            r.setBackground(on ? gold() : plate(ROW, 1, 2));
+            TextView name = text((on ? "◆  " : "") + options[i], 16, on ? 0xFF281010 : CREAM, on);
+            r.addView(name, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+            if (on) r.addView(text("◆", 14, 0xFF281010, true));
+            r.setOnClickListener(v -> {
+                d.dismiss();
+                if (k != current) pick.accept(k);
+            });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.topMargin = dp(4);
+            items.addView(r, lp);
+        }
+        ScrollView sv = new ScrollView(activity);
+        sv.addView(items);
+        root.addView(sv);
+        d.setContentView(root);
+        Window w = d.getWindow();
+        if (w != null) {
+            w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            DisplayMetrics m = activity.getResources().getDisplayMetrics();
+            w.setLayout(Math.min(dp(460), (int) (m.widthPixels * 0.6f)), ViewGroup.LayoutParams.WRAP_CONTENT);
+        }
+        d.show();
+    }
+
+    // Selected drop-down row: gold with a glow, like the game's menus
+    private GradientDrawable gold() {
+        GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, new int[] {0xFFD4A43C, 0xFF8E5A22});
+        g.setStroke(dp(2), 0xFFF0D080);
+        g.setCornerRadius(dp(2));
+        return g;
+    }
+
+    // Saved menu size, in %
+    // Menu size on top of the screen's own: the menus were laid out on a phone about 400 dp tall, so a small phone
+    // gets them a little smaller and a tablet bigger (the same share of the screen), then Menu size moves that
+    static float screenFactor(android.content.Context c) {
+        android.util.DisplayMetrics m = c.getResources().getDisplayMetrics();
+        float shortDp = Math.min(m.widthPixels, m.heightPixels) / m.density;
+        return Math.max(0.85f, Math.min(1.75f, shortDp / 400f));
+    }
+
+    static float sizeFactor(android.content.Context c) {
+        return menuScale(c) / 100f * screenFactor(c);
+    }
+
+    static int menuScale(android.content.Context c) {
+        try {
+            return c.getSharedPreferences(PREFS, android.content.Context.MODE_PRIVATE).getInt(SCALE_KEY, SCALE_DEFAULT);
+        } catch (RuntimeException e) {
+            return SCALE_DEFAULT;
+        }
+    }
+
+    // A number with − and +: tapping the row also steps up (and wraps to the minimum past the maximum)
+    private void number(String title, String help, int min, int max, int step, String unit, IntSupplier get, IntConsumer set) {
+        TextView value = text(get.getAsInt() + unit, 16, GOLD, false);
+        LinearLayout r = rowView(title, value, help);
+        LinearLayout line = (LinearLayout) r.getChildAt(0);
+        TextView minus = smallButton("−"), plus = smallButton("+");
+        line.addView(minus, 1, new LinearLayout.LayoutParams(dp(40), dp(36)));
+        line.addView(plus, 3, new LinearLayout.LayoutParams(dp(40), dp(36)));
+        IntConsumer by = d -> {
+            set.accept(Math.max(min, Math.min(max, get.getAsInt() + d)));
+            value.setText(get.getAsInt() + unit);
+            changed();
+        };
+        minus.setOnClickListener(x -> by.accept(-step));
+        plus.setOnClickListener(x -> by.accept(step));
+        r.setOnClickListener(x -> {
+            int next = get.getAsInt() + step;
+            set.accept(next > max ? min : next);
+            value.setText(get.getAsInt() + unit);
+            changed();
+        });
+        list.addView(r);
+    }
+
+    // ---- game switches --------------------------------------------------------------------------------------------------
+
+    static File gameFolder(GameActivity a) {
+        try {
+            String path = new String(Files.readAllBytes(new File(a.getFilesDir(), "carpeta.txt").toPath())).trim();
+            return path.isEmpty() ? null : new File(path);
+        } catch (IOException e) {
+            return null;
+        }
+    }
+
+    // ---- bug report -------------------------------------------------------------------------------------------------
+
+    private static String reportStatus;
+
+    private void saveReport() {
+        reportStatus = tr("Saving the report…", "正在保存报告…");
+        build();
+        BugReport.save(folder, chinese, done -> activity.runOnUiThread(() -> {
+            reportStatus = done;
+            build();
+        }));
+    }
+
+    private boolean resetArmed;  // Restore default settings asks for a second tap
+
+    // Every switch this menu writes as a file, so Restore default settings clears them (TV mode and the face buttons too;
+    // the debug-only ones the runtime knows stay as they are).
+    private static final String[] SWITCHES = {
+        "60fps", "sin_fsr", "af_4x", "sin_af", "sombras_2x", "lsfg", "lsfg_flujo_50", "lsfg_flujo_100", "lsfg_media",
+        "lsfg_sin_guarda", "sin_precalentado", "sin_pipelines_async", "sin_afinidad", "video_hw", "registro", "botones_xbox",
+        "botones_retro", "sin_fps", TV_MODE, SYSTEM_BARS,
+    };
+
+    private boolean has(String name) {
+        return Ini.fileOn(folder, name);
+    }
+
+    private void put(String name, boolean on) {
+        Ini.setFile(folder, name, on);
+    }
+
+    // An on / off row backed by a switch file in the data folder. inverted: the file turns it off (the sin_* ones).
+    private void flag(String title, String help, String file, boolean inverted) {
+        toggle(title, help, () -> has(file) != inverted ? 1 : 0, v -> put(file, (v != 0) != inverted));
+    }
+
+    // An on / off row of the app's own (mhs2.ini)
+    private void appToggle(String title, String help, java.util.function.BooleanSupplier get,
+                            java.util.function.Consumer<Boolean> set) {
+        toggle(title, help, () -> get.getAsBoolean() ? 1 : 0, v -> set.accept(v != 0));
+    }
+
+    // A choice where each option (but the first, the default) is its own switch
+    private void exclusive(String title, String help, String[] options, String[] files) {
+        choice(title, help, options, () -> {
+            for (int i = files.length - 1; i > 0; i--)
+                if (has(files[i])) return i;
+            return 0;
+        }, v -> {
+            for (int i = 1; i < files.length; i++) put(files[i], i == v);
+        });
+    }
+
+    private void action(String title, String help, Runnable run) {
+        row(title, "›", help, x -> run.run(), false);
+    }
+
+    // ---- pieces ---------------------------------------------------------------------------------------------------------
+
+    private TextView smallButton(String s) {
+        TextView b = text(s, 18, CREAM, true);
+        b.setGravity(Gravity.CENTER);
+        b.setBackground(plate(0xFF1A0C09, 1, 2));
+        return b;
+    }
+
+    private TextView button(String s, boolean main) {
+        TextView b = text(s, 16, main ? 0xFF281010 : CREAM, true);
+        b.setGravity(Gravity.CENTER);
+        b.setBackground(plate(main ? GOLD : 0xFF3E2616, 1, 4));
+        return b;
+    }
+
+    private View rule(int color, int heightDp) {
+        View v = new View(activity);
+        v.setBackgroundColor(color);
+        v.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(heightDp)));
+        return v;
+    }
+
+    private GradientDrawable plate(int fill, int strokeDp, int radiusDp) {
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(fill);
+        d.setStroke(dp(strokeDp), EDGE);
+        d.setCornerRadius(dp(radiusDp));
+        return d;
+    }
+
+    private TextView text(String s, int sp, int color, boolean bold) {
+        TextView t = new TextView(activity);
+        t.setText(s);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp * scale);
+        t.setTextColor(color);
+        if (bold) t.setTypeface(Typeface.DEFAULT_BOLD);
+        return t;
+    }
+
+    private int dp(int v) {  // (scaled by the menu size; 1 dp rules never vanish)
+        float px = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v * scale, activity.getResources().getDisplayMetrics());
+        return v > 0 ? Math.max(1, Math.round(px)) : Math.round(px);
+    }
+
+    private static int parseInt(String v) {
+        try {
+            return Integer.parseInt(v.trim());
+        } catch (NumberFormatException e) {
+            return 0;
+        }
+    }
+}

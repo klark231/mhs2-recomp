@@ -11,6 +11,12 @@ own ARM64 code runs directly on the device's CPU, while this project reimplement
 > [MH Rise fork](https://github.com/klark231/mhrise-recomp) has: phones and GPUs in general, touch controls and an
 > in-game settings menu, picture filters and frame generation, mods and cheats. Work in progress, in stages; the `test`
 > branch is built (signed) by GitHub Actions on every push.
+>
+> **Done so far:** the MH Rise fork's look and controls. A themed start screen that keeps the game files and your
+> data (saves, cache, log, settings) in separate folders if you like; on-screen touch controls with a layout editor,
+> combos, custom pictures and layout export/import; a settings menu (gear button or Android's Back) with Display,
+> Graphics, Frame generation (your own Lossless.dll), Performance, Touch controls, Controller (dead zone, triggers,
+> button mapping, custom bindings, haptic strength) and Debug (bug report). English and Simplified Chinese.
 
 > **Free, unofficial fan project.** Not affiliated with, endorsed or sponsored by the console maker or
 > Capcom. All trademarks belong to their owners. This repository contains **no game code and no game assets**. To use
@@ -125,8 +131,8 @@ at start-up.
 
 ```
 APK
-├── SetupActivity (Java)   finds and checks the user's game files, then starts the native activity
-└── NativeActivity
+├── SetupActivity (Java)   finds and checks the user's game files, then starts the game
+└── GameActivity           a NativeActivity with the touch controls and the settings menu over it (Java)
     ├── loader             maps main + subsdk* from the ExeFS, applies relocations, links imports,
     │                      patches the few instructions that cannot run on Android (svc, tpidrro_el0, counters)
     └── libnnsdk.so        reimplementation of the console SDK the game imports: nn::os (threads, sync, memory),

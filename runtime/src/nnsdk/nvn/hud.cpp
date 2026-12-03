@@ -136,11 +136,11 @@ bool published_app() {
     static const bool published = package_name().rfind("io.github.iamwilmar.", 0) == 0;
     return published;
 }
-// IamWilmar/<juego>-recomp, del paquete io.github.iamwilmar.<juego>port.
+// klark231/<juego>-recomp (this fork's releases), del paquete io.github.iamwilmar.<juego>port.
 std::string github_repo() {
     std::string name = package_name().substr(package_name().rfind('.') + 1);
     if (name.size() > 4 && name.compare(name.size() - 4, 4, "port") == 0) name.resize(name.size() - 4);
-    return "IamWilmar/" + name + "-recomp";
+    return "klark231/" + name + "-recomp";
 }
 std::string data_dir() {
     const char* d = getenv("NIER_DATA");

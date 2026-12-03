@@ -1,6 +1,7 @@
-// Entrada de la APK (NativeActivity): espera la ventana, manda stdout a <datos>/log.txt y
+// Entrada de la APK (GameActivity, una NativeActivity): espera la ventana, manda stdout a <datos>/log.txt y
 // arranca el juego en su propio hilo. El hilo de android_main sigue atendiendo a Android y traduce
-// el mando de la Flip a botones de la Switch.
+// el mando de la Flip a botones de la Switch; los controles táctiles, el menú de ajustes y la vibración van por
+// GameActivity (android/java), con sus métodos native al final de este fichero.
 
 #include <mutex>
 #include <vector>
@@ -20,6 +21,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdio>
@@ -125,7 +127,9 @@ bool start_log_pipe() {
     return true;
 }
 NnsdkInput g_input;
-uint64_t g_key_buttons = 0, g_axis_buttons = 0;
+// Lo que suma cada fuente; publish() los junta en g_input. Atómicos: los toques llegan desde el hilo de la interfaz de
+// Java (GameActivity), las teclas y los ejes desde el de android_main.
+std::atomic<uint64_t> g_key_buttons{0}, g_axis_buttons{0};
 
 // Bits de nn::hid::NpadButton.
 enum : uint64_t {
@@ -157,6 +161,11 @@ struct PadInfo {
     std::string name;
     int vendor = 0, product = 0;
     int layout = -1;  // el último elegido (para avisar en el log cuando cambia)
+    // Los ejes que dice tener (InputDevice.getMotionRange), para saber dónde están su stick derecho y sus gatillos:
+    // cada mando los pone en un sitio (ver pad_axes).
+    bool z = false, rz = false, rx = false, ry = false, ltrigger = false, rtrigger = false, brake = false, gas = false;
+    bool z_signed = false;  // Z/RZ de -1 a 1 (en reposo -1) cuando hacen de gatillos
+    bool axes_logged = false;
 };
 // El nombre y los ids USB del mando por JNI (InputDevice.getDevice(id)), una vez por id.
 PadInfo device_info(ANativeActivity* activity, int32_t id) {
@@ -179,6 +188,22 @@ PadInfo device_info(ANativeActivity* activity, int32_t id) {
             }
             info.vendor = env->CallIntMethod(device, get_vendor);
             info.product = env->CallIntMethod(device, get_product);
+            jmethodID range = env->GetMethodID(cls, "getMotionRange", "(I)Landroid/view/InputDevice$MotionRange;");
+            jclass range_cls = env->FindClass("android/view/InputDevice$MotionRange");
+            jmethodID get_min = range_cls ? env->GetMethodID(range_cls, "getMin", "()F") : nullptr;
+            auto has = [&](int32_t axis, float* min = nullptr) {
+                jobject r = range ? env->CallObjectMethod(device, range, axis) : nullptr;
+                if (env->ExceptionCheck()) env->ExceptionClear();
+                if (r && min && get_min) *min = env->CallFloatMethod(r, get_min);
+                if (r) env->DeleteLocalRef(r);
+                return r != nullptr;
+            };
+            float z_min = 0;
+            info.z = has(AMOTION_EVENT_AXIS_Z, &z_min), info.rz = has(AMOTION_EVENT_AXIS_RZ);
+            info.rx = has(AMOTION_EVENT_AXIS_RX), info.ry = has(AMOTION_EVENT_AXIS_RY);
+            info.ltrigger = has(AMOTION_EVENT_AXIS_LTRIGGER), info.rtrigger = has(AMOTION_EVENT_AXIS_RTRIGGER);
+            info.brake = has(AMOTION_EVENT_AXIS_BRAKE), info.gas = has(AMOTION_EVENT_AXIS_GAS);
+            info.z_signed = z_min < -0.5f;
         }
     }
     if (env->ExceptionCheck()) env->ExceptionClear();
@@ -193,11 +218,14 @@ int retroid_pad_mode() {
 constexpr int kRetroidVendor = 0x2022;
 // true: los botones de ese mando se leen por posición (Xbox). Se mira en cada tecla: el modo de la Flip cambia con el
 // juego abierto y sin que el mando cambie de id.
-bool xbox_layout(ANativeActivity* activity, int32_t device) {
+PadInfo& pad_info(ANativeActivity* activity, int32_t device) {
     static std::map<int32_t, PadInfo> pads;
     auto it = pads.find(device);
     if (it == pads.end()) it = pads.emplace(device, device > 0 ? device_info(activity, device) : PadInfo{}).first;
-    PadInfo& pad = it->second;
+    return it->second;
+}
+bool xbox_layout(ANativeActivity* activity, int32_t device) {
+    PadInfo& pad = pad_info(activity, device);
     const int forced = forced_layout();
     // El mando de la consola. El sistema de la Retroid vuelve a crear los mandos externos como dispositivos suyos, con
     // el vendor de la consola (un DualSense por Bluetooth llega como 2022:3001 "DualSense Wireless Controller") pero
@@ -300,9 +328,103 @@ void record_input() {
     g_rec_buffer += line;
 }
 
+// Los controles táctiles (GameActivity.java): sus botones, y los sticks que lleva un dedo (bit 0 el izquierdo, bit 1 el
+// derecho). Un stick tocado manda sobre el del mando; al soltarlo vuelve el del mando (g_pad_sticks).
+std::atomic<uint64_t> g_touch_buttons{0};
+std::atomic<uint32_t> g_touch_sticks_on{0};
+std::atomic<int32_t> g_pad_sticks[4] = {};
+// Where the touch sticks are (kept for when a combo lets go of one), and the stick directions that a combo or a mapped
+// key holds (bits 16-23 of NpadButton: kStickLLeft...). Those push their stick all the way, over the finger's and the
+// controller's; g_forced_sticks says which ones it is now (bit 0 the left, bit 1 the right).
+std::atomic<int32_t> g_touch_sticks[4] = {};
+std::atomic<uint64_t> g_axis_forced{0};
+std::atomic<uint32_t> g_forced_sticks{0};
+constexpr uint64_t kStickDirs = 0xFFull << 16;
+
+// Ajustes del mando físico, del menú de controles (GameActivity.nativePad): la zona muerta de los sticks (radial), desde
+// dónde un gatillo analógico cuenta como ZL / ZR, dónde está el stick derecho, y los combos: un botón (o dos a la vez)
+// del mando que pulsa varios de la consola. Los lee el hilo de android_main; los escribe el de la interfaz.
+enum RightAxes { kAxesAuto = 0, kAxesZ = 1, kAxesRx = 2 };
+struct PadSettings {
+    float deadzone = 0.12f, trigger = 0.35f;
+    int right_axes = kAxesAuto;
+    std::vector<std::pair<uint64_t, uint64_t>> combos;  // (los botones del mando que lo disparan, los que pulsa)
+    // Button mapping (the settings menu): a controller key that presses these buttons instead of its usual one.
+    // Analog triggers are read as BUTTON_L2 / BUTTON_R2 here and a hat as the DPAD keys, so they can be mapped too.
+    std::vector<std::pair<int32_t, uint64_t>> mapping;
+};
+std::mutex g_pad_mutex;
+PadSettings g_pad;
+
+// The buttons a mapped key presses; false if the key keeps its usual meaning
+bool mapped_key(int32_t keycode, uint64_t* out) {
+    std::lock_guard lock(g_pad_mutex);
+    bool any = false;
+    uint64_t bits = 0;
+    for (const auto& [key, buttons] : g_pad.mapping)
+        if (key == keycode) any = true, bits |= buttons;
+    *out = bits;
+    return any;
+}
+
+// The sticks those directions hold (both ways at once: as if neither), and the ones let go back to the finger's or
+// the controller's. Under g_publish_mutex.
+void force_sticks(uint64_t dirs) {
+    uint32_t now = 0;
+    for (int s = 0; s < 2; s++) {
+        const uint64_t d = dirs >> (16 + 4 * s);  // (left, up, right, down)
+        const float x = static_cast<float>((d >> 2) & 1) - static_cast<float>(d & 1);
+        const float y = static_cast<float>((d >> 1) & 1) - static_cast<float>((d >> 3) & 1);
+        if (x == 0.0f && y == 0.0f) continue;
+        const float k = x != 0.0f && y != 0.0f ? 0.70710678f : 1.0f;  // (a diagonal: as far as a stick goes)
+        g_input.sticks[2 * s] = to_stick(x * k);
+        g_input.sticks[2 * s + 1] = to_stick(y * k);
+        now |= 1u << s;
+    }
+    const uint32_t gone = g_forced_sticks.exchange(now) & ~now, touched = g_touch_sticks_on;
+    for (int s = 0; s < 2; s++)
+        if (gone & (1u << s))
+            for (int k = 2 * s; k < 2 * s + 2; k++)
+                g_input.sticks[k] = (touched & (1u << s)) ? g_touch_sticks[k].load() : g_pad_sticks[k].load();
+}
+
+std::mutex g_publish_mutex;
 void publish() {
-    g_input.buttons = g_key_buttons | g_axis_buttons | g_auto_buttons;
+    std::lock_guard lock(g_publish_mutex);
+    uint64_t pad = g_key_buttons | g_axis_buttons, out = 0;
+    {
+        std::lock_guard pad_lock(g_pad_mutex);
+        // Un combo cambia los botones que lo disparan por los suyos; con dos combos sobre el mismo botón, el de más
+        // botones primero (L+R antes que L solo), que el usuario los pone en ese orden en el menú
+        for (const auto& [chord, buttons] : g_pad.combos)
+            if (chord && (pad & chord) == chord) pad &= ~chord, out |= buttons;
+        pad |= out;
+    }
+    const uint64_t touch = g_touch_buttons;
+    g_input.buttons = pad | g_auto_buttons | touch;
+    // (a real stick's directions are in pad too, from g_axis_buttons: those don't count, only what was mapped)
+    force_sticks((g_key_buttons | g_axis_forced | out | touch) & kStickDirs);
     record_input();
+}
+
+// Un botón tocado que se suelta antes de que el juego lo lea: que cuente unos frames (como las teclas)
+void latch(uint64_t bits) {
+    if (!bits) return;
+    timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    g_input.latched |= bits;
+    g_input.latched_until_ns = int64_t{ts.tv_sec} * 1'000'000'000 + ts.tv_nsec + 60'000'000;  // ~4 frames
+}
+
+// La zona muerta radial: dentro, quieto; fuera, de 0 a 1 otra vez, para no perder la finura cerca del centro
+void dead_zone(float* x, float* y, float zone) {
+    const float m = std::hypot(*x, *y);
+    if (m <= zone || m <= 0.0f) {
+        *x = *y = 0.0f;
+        return;
+    }
+    const float k = std::fmin(1.0f, (m - zone) / (1.0f - zone)) / m;
+    *x *= k, *y *= k;
 }
 
 void* recorder(void*) {
@@ -435,139 +557,36 @@ void* walk(void*) {
     return nullptr;
 }
 
-// --- Vibración ---
-// nn::hid deja en g_input.rumble la amplitud que el juego quiere en el motor (0 parado, 1..255) y despierta a este
-// hilo por g_input.rumble_serial. El vibrador de Android solo tiene API de Java, así que se llega por JNI con la
-// actividad: Vibrator.vibrate(VibrationEffect.createOneShot(ms, amplitud)) y cancel(). Va en un hilo propio para que
-// ningún hilo del juego quede enganchado a la máquina de Java (ART les mediría la pila y les pondría su guarda).
-//
-// En la Switch el valor se queda puesto hasta que el juego manda otro. Aquí cada orden es un pulso de 2 s que se
-// renueva antes de acabar mientras el juego la mantenga: si el juego o este hilo se paran, el motor calla solo.
-// Si algo de Java falla (no hay vibrador, falta el permiso VIBRATE del manifiesto), se anota una vez y no vibra.
-constexpr jlong kPulseMs = 2000;
-constexpr int64_t kRenewNs = 1'800'000'000;
-
-void* vibrator(void* arg) {
-    pthread_setname_np(pthread_self(), "Vibrador");
-    auto* activity = static_cast<ANativeActivity*>(arg);
-    JNIEnv* env = nullptr;
-    JavaVMAttachArgs attach{JNI_VERSION_1_6, "Vibrador", nullptr};
-    if (activity->vm->AttachCurrentThread(&env, &attach) != JNI_OK || !env) {
-        printf("[vibra] no puedo entrar en la máquina de Java: sin vibración\n");
-        return nullptr;
-    }
-    // Con una excepción pendiente la siguiente llamada JNI aborta el proceso: se mira y se limpia tras cada paso.
-    bool broken = false;
-    auto check = [&](const char* step) {
-        if (env->ExceptionCheck()) {
-            env->ExceptionClear();
-            if (!broken) printf("[vibra] %s: excepción de Java, sin vibración\n", step);
-            broken = true;
-        }
-        return !broken;
-    };
-    auto method = [&](jclass cls, const char* name, const char* signature) -> jmethodID {
-        if (broken || !cls) return nullptr;
-        jmethodID id = env->GetMethodID(cls, name, signature);
-        return check(name) ? id : nullptr;
-    };
-
-    jobject service = nullptr;
-    jclass effect_class = nullptr;
-    jmethodID vibrate = nullptr, cancel = nullptr, one_shot = nullptr;
-    bool present = false, amplitude_control = false;
-    {
-        jclass activity_class = env->GetObjectClass(activity->clazz);
-        jmethodID get_service = method(activity_class, "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;");
-        jstring name = get_service ? env->NewStringUTF("vibrator") : nullptr;
-        if (check("NewStringUTF") && name) service = env->CallObjectMethod(activity->clazz, get_service, name);
-        if (!check("getSystemService")) service = nullptr;
-        jclass service_class = service ? env->GetObjectClass(service) : nullptr;
-        jmethodID has_vibrator = method(service_class, "hasVibrator", "()Z");
-        jmethodID has_amplitude = method(service_class, "hasAmplitudeControl", "()Z");
-        vibrate = method(service_class, "vibrate", "(Landroid/os/VibrationEffect;)V");
-        cancel = method(service_class, "cancel", "()V");
-        if (!broken && service_class) effect_class = env->FindClass("android/os/VibrationEffect");
-        if (!check("VibrationEffect")) effect_class = nullptr;
-        if (effect_class) {
-            one_shot = env->GetStaticMethodID(effect_class, "createOneShot", "(JI)Landroid/os/VibrationEffect;");
-            if (!check("createOneShot")) one_shot = nullptr;
-        }
-        if (has_vibrator && has_amplitude && vibrate && cancel && one_shot) {
-            present = env->CallBooleanMethod(service, has_vibrator);
-            if (!check("hasVibrator")) present = false;
-            if (present) {
-                amplitude_control = env->CallBooleanMethod(service, has_amplitude);
-                if (!check("hasAmplitudeControl")) amplitude_control = false;
-            }
-            // cancel() ya pide el permiso: si falta, se sabe al arrancar y no en mitad del juego.
-            if (present && !broken) {
-                env->CallVoidMethod(service, cancel);
-                check("cancel (¿falta el permiso VIBRATE en el manifiesto?)");
-            }
-        }
-    }
-    if (broken || !service || !one_shot || !present) {
-        if (!broken)
-            printf("[vibra] %s: sin vibración\n",
-                   service && one_shot ? "la consola no tiene vibrador" : "no encuentro el vibrador de Android");
-        activity->vm->DetachCurrentThread();
-        return nullptr;
-    }
-    printf("[vibra] vibrador de Android listo (amplitud regulable: %s)\n", amplitude_control ? "sí" : "no, siempre al máximo");
-
-    auto now_ns = [] {
-        timespec ts;
-        clock_gettime(CLOCK_MONOTONIC, &ts);
-        return int64_t{ts.tv_sec} * 1'000'000'000 + ts.tv_nsec;
-    };
-    uint32_t applied = 0;
-    int64_t started_ns = 0;
-    int logged = 0;
-    while (!broken) {
-        // Primero el serial y luego el valor: si nn::hid lo cambia después, el futex ya no encuentra el serial leído
-        // y vuelve enseguida.
-        const uint32_t serial = g_input.rumble_serial.load();
-        const uint32_t want = g_input.rumble.load();
-        const int64_t now = now_ns();
-        if (want != applied || (want != 0 && now - started_ns >= kRenewNs)) {
-            if (want == 0) {
-                env->CallVoidMethod(service, cancel);
-                check("cancel");
-            } else {
-                const jint amplitude = static_cast<jint>(want > 255 ? 255 : want);
-                jobject effect = env->CallStaticObjectMethod(effect_class, one_shot, kPulseMs, amplitude);
-                if (check("createOneShot") && effect) {
-                    env->CallVoidMethod(service, vibrate, effect);
-                    check("vibrate");
-                }
-                if (effect) env->DeleteLocalRef(effect);
-            }
-            if (logged < 16 && want != applied) {
-                logged++;
-                printf("[vibra] motor a %u/255\n", want);
-            }
-            applied = want;
-            started_ns = now;
-        }
-        timespec renew{};
-        if (want != 0) {
-            const int64_t left = kRenewNs - (now - started_ns);
-            renew.tv_sec = static_cast<time_t>(left / 1'000'000'000);
-            renew.tv_nsec = static_cast<long>(left % 1'000'000'000);
-        }
-        syscall(SYS_futex, reinterpret_cast<uint32_t*>(&g_input.rumble_serial), FUTEX_WAIT_PRIVATE, serial,
-                want != 0 ? &renew : nullptr, nullptr, 0);
-    }
-    activity->vm->DetachCurrentThread();
-    return nullptr;
-}
-
 // El último toque que se posó en el borde derecho de la pantalla (su hora de Android, en ns; 0 si no hay): la tecla BACK que
 // llega poco después es el gesto de "atrás" del sistema hecho desde ese borde.
 int64_t g_edge_touch_ns = 0;
 constexpr int32_t kEdgePixels = 160;                // lo que Android cuenta como borde, con margen (hasta 48 dp)
 constexpr int64_t kEdgeGestureNs = 3'000'000'000;  // de posar el dedo a soltarlo con el gesto hecho
+
+// Un toque de la pantalla para el panel del HUD, en píxeles de la ventana del juego (action: AMOTION_EVENT_ACTION_*)
+void touch_point(int32_t action, float x, float y, int64_t time_ns, int32_t width) {
+    const uint64_t point = static_cast<uint64_t>(static_cast<uint32_t>(std::lround(y))) << 32 |
+                           static_cast<uint32_t>(std::lround(x));
+    if (action == AMOTION_EVENT_ACTION_DOWN) {
+        g_input.touch_start = point;
+        g_input.touch_last = point;
+        g_input.touch_state = 1;
+        g_input.touch_serial++;  // lo último: quien lo lea ya tiene el toque entero
+        // ¿Se posó en el borde derecho? (el gesto de "atrás" del sistema: ver la tecla BACK más abajo)
+        g_edge_touch_ns = x >= static_cast<float>(width - kEdgePixels) ? time_ns : 0;
+    } else if (action == AMOTION_EVENT_ACTION_MOVE || action == AMOTION_EVENT_ACTION_UP) {
+        g_input.touch_last = point;
+        if (action == AMOTION_EVENT_ACTION_UP) {
+            g_input.touch_state = 0;
+            g_edge_touch_ns = 0;  // se levantó como un toque normal: no era el gesto del sistema (ese acaba en CANCEL)
+        }
+    } else if (action == AMOTION_EVENT_ACTION_CANCEL) {
+        g_input.touch_state = 2;
+    }
+}
+
+void request_settings();
+void forget_held_keys();
 
 int32_t on_input(android_app* app, AInputEvent* event) {
     take_over(event);
@@ -592,13 +611,22 @@ int32_t on_input(android_app* app, AInputEvent* event) {
                 swallow_up = false;
                 return 1;
             }
+            // Android's own Back (the navigation bar's button, or the swipe from the left edge) always opens the settings
+            // menu, as in other emulators, so there's always a way back to it. A controller's Back key (its source is a
+            // gamepad's) stays "-". Acts on the release; the press and its repeats are swallowed.
+            if ((AInputEvent_getSource(event) & AINPUT_SOURCE_GAMEPAD) != AINPUT_SOURCE_GAMEPAD) {
+                if (AKeyEvent_getAction(event) == AKEY_EVENT_ACTION_UP) request_settings();
+                return 1;
+            }
         }
         // La lectura (por posición o por nombre) solo cuenta para A/B/X/Y: las demás teclas (volumen, atrás, las de otros
         // dispositivos) no preguntan por ella, y así no sueltan los botones de un mando al cambiar la de otro.
         const int32_t keycode = AKeyEvent_getKeyCode(event);
         const bool face = keycode == AKEYCODE_BUTTON_A || keycode == AKEYCODE_BUTTON_B || keycode == AKEYCODE_BUTTON_X ||
                           keycode == AKEYCODE_BUTTON_Y;
-        uint64_t bit = button_for(keycode, face && xbox_layout(app->activity, AInputEvent_getDeviceId(event)));
+        uint64_t bit = 0;
+        if (!mapped_key(keycode, &bit))
+            bit = button_for(keycode, face && xbox_layout(app->activity, AInputEvent_getDeviceId(event)));
         static int logged = 0;  // DEPURACIÓN: las primeras teclas que llegan (de qué dispositivo)
         if (logged++ < 12)
             printf("[entrada] tecla %d acción %d dispositivo %d fuente %#x -> %#llx (en %p)\n", AKeyEvent_getKeyCode(event),
@@ -607,10 +635,7 @@ int32_t on_input(android_app* app, AInputEvent* event) {
         if (!bit) return 0;
         if (AKeyEvent_getAction(event) == AKEY_EVENT_ACTION_DOWN) {
             g_key_buttons |= bit;
-            timespec ts;
-            clock_gettime(CLOCK_MONOTONIC, &ts);
-            g_input.latched |= bit;
-            g_input.latched_until_ns = int64_t{ts.tv_sec} * 1'000'000'000 + ts.tv_nsec + 60'000'000;  // ~4 frames
+            latch(bit);
         }
         else if (AKeyEvent_getAction(event) == AKEY_EVENT_ACTION_UP)
             g_key_buttons &= ~bit;
@@ -618,49 +643,73 @@ int32_t on_input(android_app* app, AInputEvent* event) {
         return 1;  // si no, Android convierte B en "atrás" y cierra la app
     }
     // La pantalla táctil: el toque de un dedo, para el panel del HUD (deslizar de derecha a izquierda: nvn/hud.cpp).
+    // Con los controles táctiles los toques los recibe su ventana (GameActivity) y los que no son de un control llegan
+    // por nativeTouchPoint; sin ella (tools/apk.sh abre la NativeActivity sola), llegan aquí.
     if (AInputEvent_getType(event) == AINPUT_EVENT_TYPE_MOTION &&
         (AInputEvent_getSource(event) & AINPUT_SOURCE_TOUCHSCREEN) == AINPUT_SOURCE_TOUCHSCREEN) {
-        const int32_t action = AMotionEvent_getAction(event) & AMOTION_EVENT_ACTION_MASK;
-        const uint64_t point = static_cast<uint64_t>(static_cast<uint32_t>(std::lround(AMotionEvent_getY(event, 0)))) << 32 |
-                               static_cast<uint32_t>(std::lround(AMotionEvent_getX(event, 0)));
-        if (action == AMOTION_EVENT_ACTION_DOWN) {
-            g_input.touch_start = point;
-            g_input.touch_last = point;
-            g_input.touch_state = 1;
-            g_input.touch_serial++;  // lo último: quien lo lea ya tiene el toque entero
-            // ¿Se posó en el borde derecho? (el gesto de "atrás" del sistema: ver la tecla BACK más arriba)
-            const int32_t width = app->window ? ANativeWindow_getWidth(app->window) : 1920;
-            g_edge_touch_ns = AMotionEvent_getX(event, 0) >= static_cast<float>(width - kEdgePixels) ? AMotionEvent_getEventTime(event) : 0;
-        } else if (action == AMOTION_EVENT_ACTION_MOVE || action == AMOTION_EVENT_ACTION_UP) {
-            g_input.touch_last = point;
-            if (action == AMOTION_EVENT_ACTION_UP) {
-                g_input.touch_state = 0;
-                g_edge_touch_ns = 0;  // se levantó como un toque normal: no era el gesto del sistema (ese acaba en CANCEL)
-            }
-        } else if (action == AMOTION_EVENT_ACTION_CANCEL) {
-            g_input.touch_state = 2;
-        }
+        const int32_t width = app->window ? ANativeWindow_getWidth(app->window) : 1920;
+        touch_point(AMotionEvent_getAction(event) & AMOTION_EVENT_ACTION_MASK, AMotionEvent_getX(event, 0),
+                    AMotionEvent_getY(event, 0), AMotionEvent_getEventTime(event), width);
         return 1;
     }
     if (AInputEvent_getType(event) == AINPUT_EVENT_TYPE_MOTION &&
         (AInputEvent_getSource(event) & AINPUT_SOURCE_JOYSTICK) == AINPUT_SOURCE_JOYSTICK) {
         auto axis = [&](int32_t a) { return AMotionEvent_getAxisValue(event, a, 0); };
+        PadSettings set;
+        {
+            std::lock_guard lock(g_pad_mutex);
+            set.deadzone = g_pad.deadzone, set.trigger = g_pad.trigger, set.right_axes = g_pad.right_axes;
+        }
+        // Dónde están el stick derecho y los gatillos de este mando. Lo normal en Android: stick en Z/RZ y gatillos en
+        // LTRIGGER/RTRIGGER (o BRAKE/GAS). Los mandos genéricos por USB / Bluetooth (DirectInput) suelen traer el stick
+        // en RX/RY y los gatillos en Z/RZ, de -1 a 1; algunos, el stick en RX/RY y sin gatillos analógicos.
+        PadInfo& pad = pad_info(app->activity, AInputEvent_getDeviceId(event));
+        const bool analog_triggers = pad.ltrigger || pad.rtrigger || pad.brake || pad.gas;
+        bool right_on_rx = set.right_axes == kAxesRx;
+        if (set.right_axes == kAxesAuto) right_on_rx = pad.rx && pad.ry && (!pad.z || !pad.rz || !analog_triggers);
+        const bool triggers_on_z = right_on_rx && pad.z && pad.rz && !analog_triggers;
+        if (!pad.axes_logged) {
+            pad.axes_logged = true;
+            printf("[entrada] mando %d \"%s\": stick derecho en %s, gatillos en %s (Z/RZ %s, RX/RY %s, LTRIGGER/RTRIGGER %s, "
+                   "BRAKE/GAS %s)\n", AInputEvent_getDeviceId(event), pad.name.c_str(), right_on_rx ? "RX/RY" : "Z/RZ",
+                   triggers_on_z ? "Z/RZ" : analog_triggers ? "LTRIGGER/RTRIGGER" : "botones", pad.z && pad.rz ? "sí" : "no",
+                   pad.rx && pad.ry ? "sí" : "no", pad.ltrigger || pad.rtrigger ? "sí" : "no", pad.brake || pad.gas ? "sí" : "no");
+            fflush(stdout);
+        }
         float lx = axis(AMOTION_EVENT_AXIS_X), ly = axis(AMOTION_EVENT_AXIS_Y);
-        float rx = axis(AMOTION_EVENT_AXIS_Z), ry = axis(AMOTION_EVENT_AXIS_RZ);
-        g_input.sticks[0] = to_stick(lx);
-        g_input.sticks[1] = to_stick(-ly);  // en Android abajo es positivo
-        g_input.sticks[2] = to_stick(rx);
-        g_input.sticks[3] = to_stick(-ry);
+        float rx = axis(right_on_rx ? AMOTION_EVENT_AXIS_RX : AMOTION_EVENT_AXIS_Z);
+        float ry = axis(right_on_rx ? AMOTION_EVENT_AXIS_RY : AMOTION_EVENT_AXIS_RZ);
+        dead_zone(&lx, &ly, set.deadzone);
+        dead_zone(&rx, &ry, set.deadzone);
+        g_pad_sticks[0] = to_stick(lx);
+        g_pad_sticks[1] = to_stick(-ly);  // en Android abajo es positivo
+        g_pad_sticks[2] = to_stick(rx);
+        g_pad_sticks[3] = to_stick(-ry);
+        const uint32_t touched = g_touch_sticks_on | g_forced_sticks;  // (un stick que lleva un dedo o un combo no se toca desde aquí)
+        for (int k = 0; k < 4; k++)
+            if (!(touched & (1u << (k / 2)))) g_input.sticks[k] = g_pad_sticks[k].load();
         float hx = axis(AMOTION_EVENT_AXIS_HAT_X), hy = axis(AMOTION_EVENT_AXIS_HAT_Y);
         float lt = std::fmax(axis(AMOTION_EVENT_AXIS_LTRIGGER), axis(AMOTION_EVENT_AXIS_BRAKE));
         float rt = std::fmax(axis(AMOTION_EVENT_AXIS_RTRIGGER), axis(AMOTION_EVENT_AXIS_GAS));
+        if (triggers_on_z) {
+            const float z = axis(AMOTION_EVENT_AXIS_Z), rz = axis(AMOTION_EVENT_AXIS_RZ);
+            lt = std::fmax(lt, pad.z_signed ? (z + 1.0f) * 0.5f : z);
+            rt = std::fmax(rt, pad.z_signed ? (rz + 1.0f) * 0.5f : rz);
+        }
         uint64_t b = 0;
-        if (hx < -0.5f) b |= kLeft;
-        if (hx > 0.5f) b |= kRight;
-        if (hy < -0.5f) b |= kUp;
-        if (hy > 0.5f) b |= kDown;
-        if (lt > 0.5f) b |= kZL;
-        if (rt > 0.5f) b |= kZR;
+        // (each one through the button mapping, as the key it stands for)
+        auto press = [&](bool on, int32_t key, uint64_t usual) {
+            if (!on) return;
+            uint64_t bits = 0;
+            b |= mapped_key(key, &bits) ? bits : usual;
+        };
+        press(hx < -0.5f, AKEYCODE_DPAD_LEFT, kLeft);
+        press(hx > 0.5f, AKEYCODE_DPAD_RIGHT, kRight);
+        press(hy < -0.5f, AKEYCODE_DPAD_UP, kUp);
+        press(hy > 0.5f, AKEYCODE_DPAD_DOWN, kDown);
+        press(lt > set.trigger, AKEYCODE_BUTTON_L2, kZL);
+        press(rt > set.trigger, AKEYCODE_BUTTON_R2, kZR);
+        g_axis_forced = b & kStickDirs;  // (stick directions here are a hat or trigger mapped to one)
         if (lx < -0.5f) b |= kStickLLeft;
         if (lx > 0.5f) b |= kStickLRight;
         if (ly < -0.5f) b |= kStickLUp;
@@ -696,6 +745,8 @@ void on_cmd(android_app* app, int32_t cmd) {
         } else {
             g_window_state.serial++;  // al volver de segundo plano: el presentador crea el swapchain en la nueva
         }
+    } else if (cmd == APP_CMD_LOST_FOCUS) {
+        forget_held_keys();  // (their releases go to the window that took the focus: the settings menu)
     } else if (cmd == APP_CMD_TERM_WINDOW && g_cfg.native_window) {
         // Android destruye la ventana en cuanto volvemos de aquí: el presentador tiene que soltarla antes (como mucho
         // 1,5 s, para no bloquear la app; presenta cada 33 ms).
@@ -712,54 +763,183 @@ void on_cmd(android_app* app, int32_t cmd) {
         if (ALooper_pollOnce(-1, nullptr, nullptr, reinterpret_cast<void**>(&source)) >= 0 && source)
             source->process(app, source);
     }
-    exit(0);
+    // Android closed the activity (left in the background, or recreated it). Not exit(): that runs the static
+    // destructors under the game's threads, which then abort on destroyed mutexes and the log shows a crash.
+    fprintf(stdout, "[android] activity closed by Android: the game ends here\n");
+    fflush(stdout);
+    if (g_crash_log_drain) g_crash_log_drain();
+    _exit(0);
 }
 
 }  // namespace
 
-// Pantalla completa de verdad: el tema Fullscreen solo quita la barra de estado. Con la navegación de tres botones (o la
-// barra de gestos visible) la de abajo se quedaba encima del juego (lo reportó un jugador con una Retroid Pocket 5).
-// Modo inmersivo "sticky": barras ocultas y el contenido por debajo de ellas; deslizando desde el borde salen un momento
-// y se vuelven a esconder. Tiene que pedirse en el hilo de la interfaz, así que va en el aviso de foco de la actividad
-// (que el pegamento de NDK recibe en ese hilo), envuelto: cada vez que la ventana gana el foco (al abrir y al volver de
-// otra app). <datos>/con_barras_sistema (al ganar el foco): como antes.
-void (*g_glue_focus)(ANativeActivity*, int) = nullptr;
-void hide_system_bars(ANativeActivity* activity) {
-    if (!g_data.empty() && access((g_data + "/con_barras_sistema").c_str(), F_OK) == 0) return;
-    JNIEnv* env = activity->env;
-    if (!env) return;
-    // View.SYSTEM_UI_FLAG_*: LAYOUT_STABLE 0x100, LAYOUT_HIDE_NAVIGATION 0x200, LAYOUT_FULLSCREEN 0x400,
-    // HIDE_NAVIGATION 0x2, FULLSCREEN 0x4, IMMERSIVE_STICKY 0x1000.
-    constexpr jint kFlags = 0x100 | 0x200 | 0x400 | 0x2 | 0x4 | 0x1000;
-    jclass activity_class = env->GetObjectClass(activity->clazz);
-    jmethodID get_window = activity_class ? env->GetMethodID(activity_class, "getWindow", "()Landroid/view/Window;") : nullptr;
-    jobject window = get_window ? env->CallObjectMethod(activity->clazz, get_window) : nullptr;
-    jclass window_class = window ? env->GetObjectClass(window) : nullptr;
-    jmethodID get_decor = window_class ? env->GetMethodID(window_class, "getDecorView", "()Landroid/view/View;") : nullptr;
-    jobject decor = get_decor ? env->CallObjectMethod(window, get_decor) : nullptr;
-    jclass view_class = decor ? env->GetObjectClass(decor) : nullptr;
-    jmethodID set_ui = view_class ? env->GetMethodID(view_class, "setSystemUiVisibility", "(I)V") : nullptr;
-    if (set_ui) env->CallVoidMethod(decor, set_ui, kFlags);
-    const bool failed = env->ExceptionCheck();
-    if (failed) env->ExceptionClear();
-    static bool logged = false;
-    if (!logged || failed) printf("[pantalla] barras del sistema ocultas (modo inmersivo): %s\n", set_ui && !failed ? "sí" : "no se pudo");
-    logged = true;
-    for (jobject o : {static_cast<jobject>(activity_class), window, static_cast<jobject>(window_class), decor,
-                      static_cast<jobject>(view_class)})
-        if (o) env->DeleteLocalRef(o);
+// ---- los controles táctiles, el menú de ajustes y la vibración (android/java: GameActivity, TouchPad, SettingsMenu) ----
+// (Las barras del sistema las esconde GameActivity.hideSystemBars, con el mismo interruptor <datos>/con_barras_sistema.)
+
+namespace {
+
+ANativeActivity* g_activity = nullptr;
+
+// Android's Back with the settings as its action: the menu opens on the activity's thread (GameActivity.backToSettings);
+// this calls it from a thread of its own, since the input thread of the loader isn't attached to Java.
+void* settings_opener(void*) {
+    pthread_setname_np(pthread_self(), "Back");
+    JNIEnv* env = nullptr;
+    JavaVMAttachArgs attach{JNI_VERSION_1_6, "Back", nullptr};
+    if (g_activity && g_activity->vm->AttachCurrentThread(&env, &attach) == JNI_OK && env) {
+        jclass cls = env->GetObjectClass(g_activity->clazz);
+        jmethodID open = cls ? env->GetMethodID(cls, "backToSettings", "()V") : nullptr;
+        if (env->ExceptionCheck()) env->ExceptionClear(), open = nullptr;
+        if (open) {
+            env->CallVoidMethod(g_activity->clazz, open);
+            if (env->ExceptionCheck()) env->ExceptionClear();
+        }
+        g_activity->vm->DetachCurrentThread();
+    }
+    return nullptr;
 }
-void on_window_focus(ANativeActivity* activity, int focused) {
-    if (focused) hide_system_bars(activity);
-    if (g_glue_focus) g_glue_focus(activity, focused);
+
+void request_settings() {
+    pthread_t thread;
+    if (pthread_create(&thread, nullptr, settings_opener, nullptr) == 0) pthread_detach(thread);
+}
+
+// The window lost the focus (the settings menu, another app): the keys held now let go there, so the game would keep
+// them pressed. They're let go here instead.
+void forget_held_keys() {
+    g_key_buttons = 0;
+    publish();
+}
+
+// --- Vibración ---
+// nn::hid deja en g_input.rumble la amplitud que el juego quiere en el motor (0 parado, 1..255) y despierta a este hilo
+// por g_input.rumble_serial. Este hilo (enganchado a Java; los del juego no lo están) se la pasa a la actividad
+// (GameActivity.rumble, que la reparte entre los motores del mando o el del teléfono con la fuerza que eligió el jugador,
+// Rumble.java) al cambiar, y otra vez cada 40 ms mientras sigue puesta: la vibración que arranca la actividad es corta,
+// así que si el juego o este hilo se paran, el motor calla solo. En la Switch el valor se queda hasta que el juego manda
+// otro; <datos>/sin_vibracion hace que nn::hid deje de pedirla (hid.cpp).
+void* rumble_pusher(void*) {
+    pthread_setname_np(pthread_self(), "Vibrador");
+    JNIEnv* env = nullptr;
+    JavaVMAttachArgs attach{JNI_VERSION_1_6, "Vibrador", nullptr};
+    if (!g_activity || g_activity->vm->AttachCurrentThread(&env, &attach) != JNI_OK || !env) {
+        printf("[vibra] no puedo entrar en la máquina de Java: sin vibración\n");
+        return nullptr;
+    }
+    jclass cls = env->GetObjectClass(g_activity->clazz);
+    jmethodID rumble = cls ? env->GetMethodID(cls, "rumble", "(FF)V") : nullptr;
+    if (env->ExceptionCheck()) env->ExceptionClear(), rumble = nullptr;
+    if (!rumble) {  // (la actividad sin vibración: tools/apk.sh con otra)
+        printf("[vibra] la actividad no tiene rumble(float, float): sin vibración\n");
+        g_activity->vm->DetachCurrentThread();
+        return nullptr;
+    }
+    printf("[vibra] lista (GameActivity.rumble)\n");
+    constexpr int64_t kRenewNs = 40'000'000;
+    auto now_ns = [] {
+        timespec ts;
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        return int64_t{ts.tv_sec} * 1'000'000'000 + ts.tv_nsec;
+    };
+    uint32_t sent = 0;
+    int64_t sent_ns = 0;
+    int logged = 0;
+    for (;;) {
+        // Primero el serial y luego el valor: si nn::hid lo cambia después, el futex ya no encuentra el serial leído y
+        // vuelve enseguida.
+        const uint32_t serial = g_input.rumble_serial.load();
+        const uint32_t want = std::min<uint32_t>(g_input.rumble.load(), 255);
+        const int64_t now = now_ns();
+        if (want != sent || (want != 0 && now - sent_ns >= kRenewNs)) {
+            const float amplitude = static_cast<float>(want) / 255.0f;
+            env->CallVoidMethod(g_activity->clazz, rumble, amplitude, amplitude);
+            if (env->ExceptionCheck()) env->ExceptionClear();
+            if (logged < 16 && want != sent) {
+                logged++;
+                printf("[vibra] motor a %u/255\n", want);
+            }
+            sent = want;
+            sent_ns = now;
+        }
+        timespec renew{0, static_cast<long>(kRenewNs)};
+        syscall(SYS_futex, reinterpret_cast<uint32_t*>(&g_input.rumble_serial), FUTEX_WAIT_PRIVATE, serial,
+                want != 0 ? &renew : nullptr, nullptr, 0);
+    }
+}
+
+}  // namespace
+
+// Lo que tocan los dedos: los botones de la consola (bits de NpadButton), qué sticks lleva un dedo (bit 0 el izquierdo,
+// bit 1 el derecho) y dónde (de -1 a 1, y hacia arriba positivo).
+extern "C" JNIEXPORT void JNICALL Java_io_github_iamwilmar_mhs2port_GameActivity_nativeTouch(JNIEnv*, jclass, jlong buttons,
+                                                                                              jint sticks_on, jfloat lx,
+                                                                                              jfloat ly, jfloat rx, jfloat ry) {
+    const uint64_t now = static_cast<uint64_t>(buttons);
+    latch(now & ~g_touch_buttons.exchange(now));
+    const uint32_t on = static_cast<uint32_t>(sticks_on) & 3u;
+    const uint32_t was = g_touch_sticks_on.exchange(on);
+    const float v[4] = {lx, ly, rx, ry};
+    const uint32_t forced = g_forced_sticks;  // (one a combo holds stays the combo's until it lets go)
+    for (int k = 0; k < 4; k++) {
+        g_touch_sticks[k] = to_stick(v[k]);
+        if (forced & (1u << (k / 2))) continue;
+        if (on & (1u << (k / 2))) g_input.sticks[k] = g_touch_sticks[k].load();
+        else if (was & (1u << (k / 2))) g_input.sticks[k] = g_pad_sticks[k].load();  // (soltado: vuelve el del mando)
+    }
+    publish();
+}
+
+// Un toque que no es de ningún control, para el panel del HUD: en píxeles de la vista, que mide view_w x view_h
+extern "C" JNIEXPORT void JNICALL Java_io_github_iamwilmar_mhs2port_GameActivity_nativeTouchPoint(
+    JNIEnv*, jclass, jint action, jfloat x, jfloat y, jlong time_ns, jint view_w, jint view_h) {
+    ANativeWindow* window = static_cast<ANativeWindow*>(g_window_state.window.load());
+    const int32_t w = window ? ANativeWindow_getWidth(window) : view_w, h = window ? ANativeWindow_getHeight(window) : view_h;
+    const float sx = view_w > 0 ? static_cast<float>(w) / static_cast<float>(view_w) : 1.0f;
+    const float sy = view_h > 0 ? static_cast<float>(h) / static_cast<float>(view_h) : 1.0f;
+    touch_point(action, x * sx, y * sy, time_ns, w);
+}
+
+// Los ajustes del mando físico. combos: pares (botones del mando que lo disparan, botones que pulsa)
+extern "C" JNIEXPORT void JNICALL Java_io_github_iamwilmar_mhs2port_GameActivity_nativePad(JNIEnv* env, jclass, jfloat deadzone,
+                                                                                            jfloat trigger, jint right_axes,
+                                                                                            jlongArray combos,
+                                                                                            jlongArray mapping) {
+    PadSettings set;
+    set.deadzone = std::fmin(0.6f, std::fmax(0.0f, deadzone));
+    set.trigger = std::fmin(0.95f, std::fmax(0.05f, trigger));
+    set.right_axes = right_axes >= kAxesAuto && right_axes <= kAxesRx ? right_axes : kAxesAuto;
+    if (combos) {
+        const jsize n = env->GetArrayLength(combos);
+        if (jlong* p = env->GetLongArrayElements(combos, nullptr)) {
+            for (jsize k = 0; k + 1 < n; k += 2)
+                if (p[k] && p[k + 1]) set.combos.emplace_back(static_cast<uint64_t>(p[k]), static_cast<uint64_t>(p[k + 1]));
+            env->ReleaseLongArrayElements(combos, p, JNI_ABORT);
+        }
+    }
+    if (mapping) {
+        const jsize n = env->GetArrayLength(mapping);
+        if (jlong* p = env->GetLongArrayElements(mapping, nullptr)) {
+            for (jsize k = 0; k + 1 < n; k += 2)
+                if (p[k] && p[k + 1]) set.mapping.emplace_back(static_cast<int32_t>(p[k]), static_cast<uint64_t>(p[k + 1]));
+            env->ReleaseLongArrayElements(mapping, p, JNI_ABORT);
+        }
+    }
+    {
+        std::lock_guard lock(g_pad_mutex);
+        g_pad = std::move(set);
+        printf("[entrada] mando: zona muerta %.0f %%, gatillos desde %.0f %%, stick derecho %s, %zu combo(s)\n",
+               g_pad.deadzone * 100.0f, g_pad.trigger * 100.0f,
+               g_pad.right_axes == kAxesZ ? "en Z/RZ" : g_pad.right_axes == kAxesRx ? "en RX/RY" : "según el mando",
+               g_pad.combos.size());
+        for (const auto& [key, buttons] : g_pad.mapping)
+            printf("[input] controller key %d mapped to %#llx\n", key, static_cast<unsigned long long>(buttons));
+    }
+    g_key_buttons = 0;  // (a key held while its mapping changed would stay pressed)
+    publish();
 }
 
 void android_main(android_app* app) {
-    // Lo primero: el hilo principal sigue con onCreate/onResume mientras tanto y el foco llega mucho después.
-    if (!g_glue_focus) {
-        g_glue_focus = app->activity->callbacks->onWindowFocusChanged;
-        app->activity->callbacks->onWindowFocusChanged = on_window_focus;
-    }
+    g_activity = app->activity;
     if (FILE* f = fopen((std::string(app->activity->internalDataPath) + "/carpeta.txt").c_str(), "r")) {
         char line[4096] = {};
         if (fgets(line, sizeof line, f)) g_data.assign(line, strcspn(line, "\r\n"));
@@ -809,6 +989,13 @@ void android_main(android_app* app) {
         __android_log_print(ANDROID_LOG_ERROR, "NieR", "no puedo escribir %s: ¿falta el permiso de archivos?",
                             log.c_str());
     }
+    // Why the last run ended, as Android recorded it (GameActivity writes it before the game starts)
+    if (FILE* f = fopen((g_data + "/last_exit.txt").c_str(), "r")) {
+        char line[512];
+        while (fgets(line, sizeof line, f)) printf("[android] %s", line);
+        fclose(f);
+        unlink((g_data + "/last_exit.txt").c_str());
+    }
     g_cfg.exefs = rutas::get().exefs;
     g_cfg.nnsdk = "libnnsdk.so";
     // DEPURACIÓN: el vigilante interrumpe el hilo del juego cada 15 s para volcar su pila (un tirón y más de 100 líneas en
@@ -839,14 +1026,13 @@ void android_main(android_app* app) {
         pthread_create(&thread, nullptr, walk, nullptr);
         pthread_detach(thread);
     }
-    // <datos>/sin_vibracion al abrir el juego: el hilo del vibrador ni se crea (nn::hid mira el mismo fichero en vivo
+    // <datos>/sin_vibracion al abrir el juego: el hilo de la vibración ni se crea (nn::hid mira el mismo fichero en vivo
     // para dejar de pedir vibración).
     if (access((g_data + "/sin_vibracion").c_str(), F_OK) == 0) {
         printf("[vibra] <datos>/sin_vibracion: sin vibración\n");
     } else {
         pthread_t thread;
-        pthread_create(&thread, nullptr, vibrator, app->activity);
-        pthread_detach(thread);
+        if (pthread_create(&thread, nullptr, rumble_pusher, nullptr) == 0) pthread_detach(thread);
     }
 
     // Como cualquier juego: la pantalla no se apaga mientras corre.

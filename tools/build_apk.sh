@@ -48,8 +48,8 @@ fi
 
 rm -rf "$STAGE"
 mkdir -p "$STAGE/lib/arm64-v8a" "$STAGE/classes"
-# Start screen (SetupActivity: find the user's game files, then start): javac + d8 into classes.dex.
-javac -Xlint:-options --release 11 -classpath "$JAR" -d "$STAGE/classes" $(find "$ROOT/android/java" -name '*.java')
+# The Java side (SetupActivity, GameActivity and its touch controls and settings menu): javac + d8 into classes.dex.
+javac -Xlint:-options --release 11 -encoding UTF-8 -classpath "$JAR" -d "$STAGE/classes" $(find "$ROOT/android/java" -name '*.java')
 "$BT/d8" --release --min-api 30 --lib "$JAR" --output "$STAGE" $(find "$STAGE/classes" -name '*.class')
 # cat instead of cp: on macOS, cp (a file clone) of what the linker has just written can come out as zeros when the
 # disk is nearly full (an APK that fails with "bad ELF magic"). Each copy is then compared with the original.

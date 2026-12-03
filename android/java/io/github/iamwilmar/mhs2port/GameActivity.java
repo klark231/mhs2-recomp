@@ -1,0 +1,497 @@
+package io.github.iamwilmar.mhs2port;
+
+import android.app.ActivityManager;
+import android.app.ApplicationExitInfo;
+import android.app.NativeActivity;
+import android.content.Context;
+import android.content.Intent;
+import android.graphics.PixelFormat;
+import android.hardware.input.InputManager;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
+import android.view.InputDevice;
+import android.view.KeyEvent;
+import android.view.View;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
+import android.view.WindowManager;
+import android.widget.Toast;
+
+import java.io.File;
+
+// The game: the usual NativeActivity (libnier.so, android_main.cpp), with the touch controls on top.
+// The NativeActivity keeps its window's surface and its input, so a view of its own wouldn't show: the controls go in a
+// window of their own, a transparent panel over the game's (TYPE_APPLICATION_PANEL). It doesn't take the focus
+// (FLAG_NOT_FOCUSABLE): the controller's keys and axes still go to the loader. Touches are its own; the ones that miss
+// every control go on to the loader for the HUD panel (nativeTouchPoint).
+public final class GameActivity extends NativeActivity implements TouchPad.Host {
+    static {
+        // (the NativeActivity loads libnier.so on its own; this registers it for the native methods here too)
+        System.loadLibrary("nier");
+    }
+
+    static native void nativeTouch(long buttons, int sticksOn, float lx, float ly, float rx, float ry);
+    static native void nativeTouchPoint(int action, float x, float y, long timeNs, int viewWidth, int viewHeight);
+    static native void nativePad(float deadzone, float trigger, int rightAxes, long[] combos, long[] mapping);
+
+    private Controls controls;
+    private TouchPad pad;
+    private boolean shown;
+    private Vibrator vibrator;
+    private Rumble rumbler;  // the controller's motors (Rumble.java)
+    private InputManager inputs;
+    // In front: the loader keeps renewing the game's vibration while it's on (the game holds a value until it changes
+    // it), so in the background it is ignored here, or the phone would buzz on behind another app.
+    private volatile boolean resumed;
+
+    // How often a moving stick redraws the touch controls (Settings → Display: touch_fps, 15 when not set)
+    static final int[] TOUCH_FPS = {15, 30, 60};
+
+    static int touchFps(Ini ini) {
+        String v = ini.get("touch_fps");
+        for (int fps : TOUCH_FPS)
+            if (Integer.toString(fps).equals(v != null ? v.trim() : null)) return fps;
+        return TOUCH_FPS[0];
+    }
+
+    private int touchFps() {
+        File folder = SettingsMenu.gameFolder(this);
+        return folder != null ? touchFps(new Ini(folder)) : TOUCH_FPS[0];
+    }
+
+    // Controllers plugged in or out: the touch controls hide while there is one (Settings → Controller)
+    private final InputManager.InputDeviceListener padListener = new InputManager.InputDeviceListener() {
+        @Override public void onInputDeviceAdded(int id) { checkPad(); }
+        @Override public void onInputDeviceRemoved(int id) { checkPad(); }
+        @Override public void onInputDeviceChanged(int id) { checkPad(); }
+    };
+
+    // The name of a connected controller, or null. Only a real one counts: the phone's own buttons, fingerprint reader
+    // and keyboards show up as joysticks or gamepads on some phones, so it has to be external, not virtual, have a
+    // gamepad's face buttons or a stick, and not be named like one of those. (A handheld's built-in controller, like the
+    // Retroid's, isn't external: its touch controls stay unless hidden by hand.)
+    static String controllerConnected() {
+        try {
+            for (int id : InputDevice.getDeviceIds()) {
+                InputDevice d = InputDevice.getDevice(id);
+                if (d == null || d.isVirtual() || (Build.VERSION.SDK_INT >= 29 && !d.isExternal())) continue;
+                int sources = d.getSources();
+                boolean stick = (sources & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK;
+                if ((sources & InputDevice.SOURCE_GAMEPAD) != InputDevice.SOURCE_GAMEPAD && !stick) continue;
+                String name = d.getName() == null ? "" : d.getName();
+                String lower = name.toLowerCase(java.util.Locale.ROOT);
+                boolean notPad = false;
+                for (String word : new String[] {"virtual", "uinput", "gpio", "keypad", "consumer control", "qwerty", "fingerprint", "-fpc"})
+                    notPad |= lower.contains(word);
+                if (notPad) continue;
+                boolean[] has = d.hasKeys(KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_BUTTON_B);
+                if (has[0] || has[1] || stick) return name;  // (some controllers don't list their face buttons)
+            }
+        } catch (RuntimeException ignored) {
+            // (a device gone while listed)
+        }
+        return null;
+    }
+
+    private void checkPad() {
+        if (pad != null) pad.setPadConnected(controllerConnected() != null);
+    }
+
+    @Override
+    protected void onCreate(Bundle state) {
+        noteLastExit();  // (before the game starts and opens its log)
+        super.onCreate(state);
+        // Expand into the cutout (Settings → Display): the game's window over the strip beside the camera too
+        File folder = SettingsMenu.gameFolder(this);
+        if (folder != null && new Ini(folder).on("cutout")) {
+            WindowManager.LayoutParams attrs = getWindow().getAttributes();
+            attrs.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
+            getWindow().setAttributes(attrs);
+        }
+        controls = new Controls(this);
+        vibrator = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
+        rumbler = new Rumble(this);
+        applyPad();
+        pad = new TouchPad(this, controls, this);
+        pad.setPadConnected(controllerConnected() != null);
+        inputs = (InputManager) getSystemService(Context.INPUT_SERVICE);
+        if (inputs != null) inputs.registerInputDeviceListener(padListener, new Handler(Looper.getMainLooper()));
+        pad.setRedrawFps(touchFps());
+        // The game's window has to be there to hang the panel on: after the first pass through the queue.
+        getWindow().getDecorView().post(this::showPad);
+    }
+
+    private static final String[] EXIT_REASONS = {"unknown", "the game closed itself", "killed by a signal",
+        "killed by Android's low memory killer", "a Java crash", "a native crash", "not responding (ANR)",
+        "failed to start", "a permission change", "too much CPU or memory use", "closed by the user (recent apps)",
+        "force-stopped", "a process it depends on died", "other", "frozen", "a package change", "the app was updated"};
+
+    // Why the last run ended, as Android recorded it, for the game to put in its log (<data>/last_exit.txt): a run killed
+    // by the low memory killer or swiped away from recent apps gets no chance to write a line of its own.
+    private void noteLastExit() {
+        File folder = SettingsMenu.gameFolder(this);
+        if (folder == null) return;
+        try {
+            ActivityManager am = (ActivityManager) getSystemService(Context.ACTIVITY_SERVICE);
+            java.util.List<ApplicationExitInfo> exits = am.getHistoricalProcessExitReasons(getPackageName(), 0, 1);
+            if (exits.isEmpty()) return;
+            ApplicationExitInfo e = exits.get(0);
+            int reason = e.getReason();
+            String line = String.format(java.util.Locale.ROOT, "last run ended %tF %<tT: %s%s (memory %d MB, %d MB resident)\n",
+                    e.getTimestamp(), reason >= 0 && reason < EXIT_REASONS.length ? EXIT_REASONS[reason] : "reason " + reason,
+                    e.getDescription() != null ? " (" + e.getDescription() + ")" : "", e.getPss() / 1024, e.getRss() / 1024);
+            try (java.io.FileOutputStream out = new java.io.FileOutputStream(new File(folder, "last_exit.txt"))) {
+                out.write(line.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            }
+        } catch (java.io.IOException | RuntimeException ignored) {
+        }
+    }
+
+    // Full screen for real: the Fullscreen theme only drops the status bar, so with three-button navigation (or a visible
+    // gesture bar) the bottom bar sat over the game. Both bars hidden every time the window gets the focus (start-up and
+    // coming back from another app); a swipe in from the edge shows them for a moment. Settings → Display → Show Android's
+    // bars (the con_barras_sistema switch) keeps them.
+    @Override
+    public void onWindowFocusChanged(boolean focused) {
+        super.onWindowFocusChanged(focused);
+        if (focused) hideSystemBars();
+    }
+
+    private void hideSystemBars() {
+        File folder = SettingsMenu.gameFolder(this);
+        if (Ini.fileOn(folder, SettingsMenu.SYSTEM_BARS)) return;
+        getWindow().setDecorFitsSystemWindows(false);
+        WindowInsetsController bars = getWindow().getInsetsController();
+        if (bars == null) return;
+        bars.hide(WindowInsets.Type.systemBars());
+        bars.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+    }
+
+    private void showPad() {
+        if (shown || isFinishing()) return;
+        View decor = getWindow().getDecorView();
+        if (decor.getWindowToken() == null) {  // (not yet: another round)
+            decor.postDelayed(this::showPad, 50);
+            return;
+        }
+        WindowManager.LayoutParams lp = new WindowManager.LayoutParams(WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.TYPE_APPLICATION_PANEL,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS | overlayAcceleration(),
+                PixelFormat.TRANSLUCENT);
+        lp.token = decor.getWindowToken();
+        lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
+        lp.setTitle("controles");
+        try {
+            getWindowManager().addView(pad, lp);
+            shown = true;
+        } catch (RuntimeException e) {
+            // (without the panel the game still has the controller and the HUD panel, as before)
+            System.err.println("[controles] couldn't add the touch controls' window: " + e);
+        }
+    }
+
+    // Settings → Display → Draw controls with the GPU (touch_gpu): the touch controls' window drawn by Android's
+    // RenderThread through the GLES driver, or by the CPU. Mali's GLES driver has crashed on that thread while a game ran
+    // on Vulkan, so it's off by default on MediaTek and Exynos chips. The controls only change when touched, so the CPU
+    // has little to do. Read when the window is made.
+    static boolean touchOnGpu(Ini ini) {
+        String v = ini.get("touch_gpu");
+        if (v != null) return ini.on("touch_gpu");
+        return !maliSoc();
+    }
+
+    // A MediaTek or Exynos chip, from the SoC names Android gives
+    static boolean maliSoc() {
+        String soc = Build.VERSION.SDK_INT >= 31 ? Build.SOC_MANUFACTURER + " " + Build.SOC_MODEL : "";
+        String all = (soc + " " + Build.HARDWARE + " " + Build.BOARD).toLowerCase(java.util.Locale.ROOT);
+        return all.contains("mediatek") || all.matches(".*\\bmt\\d{4}.*") || all.contains("exynos") || all.matches(".*\\bs5e\\d.*");
+    }
+
+    private int overlayAcceleration() {
+        File folder = SettingsMenu.gameFolder(this);
+        boolean gpu = folder != null ? touchOnGpu(new Ini(folder)) : !maliSoc();
+        return gpu ? WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED : 0;
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        resumed = true;
+    }
+
+    @Override
+    protected void onPause() {
+        resumed = false;
+        if (pad != null) pad.releaseAll();  // (a finger left on a button as the app goes doesn't keep it pressed)
+        if (rumbler != null) rumbler.stop();  // (a controller left buzzing in the background)
+        if (controls != null) controls.saveNow();  // (the app may not come back: swiped away from recents, killed for memory)
+        super.onPause();
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (inputs != null) inputs.unregisterInputDeviceListener(padListener);
+        if (shown) {
+            try {
+                getWindowManager().removeViewImmediate(pad);
+            } catch (RuntimeException ignored) {
+            }
+            shown = false;
+        }
+        super.onDestroy();
+    }
+
+    // The controller's settings, to the loader
+    void applyPad() {
+        try {
+            nativePad(controls.padDeadzone / 100f, controls.trigger / 100f, controls.rightAxes, controls.padCombos(),
+                    controls.padMapping());
+        } catch (UnsatisfiedLinkError e) {
+            System.err.println("[controles] the loader has no nativePad: " + e);
+        }
+    }
+
+    // Android's Back (the button, or the swipe from the left edge) opens the settings: the loader (android_main.cpp, from
+    // a thread of its own) asks for the menu, as other emulators do
+    public void backToSettings() {
+        runOnUiThread(() -> {
+            if (pad == null || isFinishing() || pad.editing) return;
+            openMenu();
+        });
+    }
+
+    void refresh() {
+        controls.save();
+        applyPad();
+        pad.setRedrawFps(touchFps());
+        pad.invalidate();
+    }
+
+    void startEditing() {
+        pad.releaseAll();
+        pad.editing = true;
+        pad.invalidate();
+    }
+
+    // Closes the game and opens it again (the launcher's activity, in a new task, started as this process ends)
+    void restartGame() {
+        Intent launch = getPackageManager().getLaunchIntentForPackage(getPackageName());
+        if (launch != null && launch.getComponent() != null)
+            startActivity(Intent.makeRestartActivityTask(launch.getComponent()));
+        finishAffinity();
+        android.os.Process.killProcess(android.os.Process.myPid());
+    }
+
+    // ---- TouchPad.Host ----
+
+    @Override
+    public void send(long buttons, int sticksOn, float lx, float ly, float rx, float ry) {
+        try {
+            nativeTouch(buttons, sticksOn, lx, ly, rx, ry);
+        } catch (UnsatisfiedLinkError ignored) {
+        }
+    }
+
+    @Override
+    public boolean modTouch(int action, int id, float screenX, float screenY) {
+        return false;  // (no MOD UI in this port)
+    }
+
+    @Override
+    public void toggleModUi() {
+        // (no MOD UI in this port: the MOD control never shows)
+    }
+
+    @Override
+    public void touchPoint(int action, float x, float y, long timeNs, int width, int height) {
+        try {
+            nativeTouchPoint(action, x, y, timeNs, width, height);
+        } catch (UnsatisfiedLinkError ignored) {
+        }
+    }
+
+    // A short tap of the phone's motor on a press: light, medium or strong. With a motor without strength control, only
+    // how long it lasts changes.
+    @Override
+    public void tick() {
+        int level = controls.vibration;
+        if (level <= 0 || vibrator == null || !vibrator.hasVibrator()) return;
+        long ms = level == 1 ? 8 : level == 2 ? 14 : 22;
+        int amplitude = level == 1 ? 60 : level == 2 ? 140 : 255;
+        vibrator.vibrate(VibrationEffect.createOneShot(ms, vibrator.hasAmplitudeControl() ? amplitude
+                                                                                          : VibrationEffect.DEFAULT_AMPLITUDE));
+    }
+
+    // Controller haptics, from the loader's own thread (android_main.cpp, rumble_pusher): the game's vibration as amplitudes
+    // of its low and high bands, 0..1, at the strength Settings → Controller → Haptic feedback gives (0: off)
+    void rumble(float low, float high) {
+        Rumble r = rumbler;
+        Controls c = controls;
+        if (r != null && c != null && resumed) r.set(low, high, c.rumble, c.rumblePhone);
+    }
+
+    // Settings' Test button: a short pulse at the chosen strength. False: nothing with a motor to play it on.
+    boolean rumbleTest() {
+        Rumble r = rumbler;
+        if (r == null || !r.available(controls.rumblePhone)) return false;
+        r.test(controls.rumble, controls.rumblePhone);
+        return true;
+    }
+
+    @Override
+    public void openMenu() {
+        pad.releaseAll();
+        new SettingsMenu(this, controls).show();
+    }
+
+    @Override
+    public void editDone() {
+        controls.saveNow();
+        pad.invalidate();
+    }
+
+    @Override
+    public void layoutChanged() {
+        controls.save();
+    }
+
+    @Override
+    public void buttonRemoved() {
+        controls.save();
+        applyPad();  // (its controller buttons go with it)
+    }
+
+    @Override
+    public void editControl(Controls.Ctl c) {
+        new SettingsMenu(this, controls).editControl(c);
+    }
+
+    @Override
+    public void addButton(int k) {
+        new SettingsMenu(this, controls).editCombo(k);
+    }
+
+    // ---- pictures for buttons, layout files and the frame generation DLL (the system's file picker answers in
+    // onActivityResult) ------------------------------------------------------------------------------------------------
+
+    private static final int PICK_IMAGE = 41, EXPORT_LAYOUT = 42, IMPORT_LAYOUT = 43, IMPORT_DLL = 47;
+    private Controls.Ctl imageFor;      // the control a picked image goes to
+    private Runnable afterPick;         // the menu or the editor's dialog, shown again
+
+    void pickImage(Controls.Ctl c, Runnable after) {
+        imageFor = c;
+        afterPick = after;
+        start(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*"), PICK_IMAGE);
+    }
+
+    void exportLayout() {
+        start(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/zip")
+                .putExtra(Intent.EXTRA_TITLE, "mhs2-touch-layout.zip"), EXPORT_LAYOUT);
+    }
+
+    void importLayout() {
+        start(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+                .putExtra(Intent.EXTRA_MIME_TYPES, new String[] {"application/zip", "application/x-zip-compressed",
+                        "application/octet-stream"}), IMPORT_LAYOUT);
+    }
+
+    // Settings → Frame generation: the player's own Lossless.dll (Lossless Scaling), copied to <data>/lsfg/Lossless.dll,
+    // where the runtime looks for it (nvn/lsfg/dll.cpp)
+    void importLosslessDll() {
+        start(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), IMPORT_DLL);
+    }
+
+    static File losslessDll(File data) {
+        return data != null ? new File(new File(data, "lsfg"), "Lossless.dll") : null;
+    }
+
+    private void dllPicked(Uri uri) {
+        File data = SettingsMenu.gameFolder(this);
+        File target = losslessDll(data);
+        if (uri == null || target == null) {
+            new SettingsMenu(this, controls).show();
+            return;
+        }
+        Toast.makeText(this, "Copying Lossless.dll…", Toast.LENGTH_SHORT).show();
+        new Thread(() -> {
+            String done;
+            File tmp = new File(target.getParentFile(), "Lossless.dll.tmp");
+            try {
+                if (!target.getParentFile().isDirectory() && !target.getParentFile().mkdirs())
+                    throw new java.io.IOException("can't make " + target.getParentFile());
+                long size;
+                try (java.io.InputStream in = getContentResolver().openInputStream(uri)) {
+                    if (in == null) throw new java.io.IOException("can't open it");
+                    size = java.nio.file.Files.copy(in, tmp.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                }
+                byte[] head = new byte[2];
+                try (java.io.FileInputStream in = new java.io.FileInputStream(tmp)) {
+                    if (in.read(head) != 2 || head[0] != 'M' || head[1] != 'Z') throw new java.io.IOException("that isn't a DLL");
+                }
+                java.nio.file.Files.move(tmp.toPath(), target.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                done = String.format(java.util.Locale.ROOT, "Lossless.dll imported (%.1f MB). It's used from the next start.",
+                        size / 1048576.0);
+            } catch (java.io.IOException | RuntimeException e) {
+                tmp.delete();
+                done = "Couldn't import it: " + e.getMessage();
+            }
+            final String msg = done;
+            runOnUiThread(() -> {
+                Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
+                if (!isFinishing()) new SettingsMenu(this, controls).show();
+            });
+        }, "DllImport").start();
+    }
+
+    private void start(Intent i, int request) {
+        if (pad != null) pad.releaseAll();
+        try {
+            startActivityForResult(i, request);
+        } catch (android.content.ActivityNotFoundException e) {
+            Toast.makeText(this, "No file picker on this phone", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        Uri uri = result == RESULT_OK && data != null ? data.getData() : null;
+        if (request == IMPORT_DLL) {
+            dllPicked(uri);
+        } else if (request == PICK_IMAGE) {
+            if (uri != null && imageFor != null) {
+                try {
+                    controls.setImage(imageFor, LayoutFiles.readImage(getContentResolver(), uri));
+                } catch (java.io.IOException | RuntimeException e) {
+                    Toast.makeText(this, "Couldn't use that image: " + e.getMessage(), Toast.LENGTH_LONG).show();
+                }
+                refresh();
+            }
+            Runnable after = afterPick;
+            imageFor = null;
+            afterPick = null;
+            if (after != null) after.run();
+        } else if ((request == EXPORT_LAYOUT || request == IMPORT_LAYOUT) && uri != null) {
+            try {
+                if (request == EXPORT_LAYOUT) {
+                    LayoutFiles.export(controls, getContentResolver(), uri);
+                    Toast.makeText(this, "Layout exported", Toast.LENGTH_SHORT).show();
+                } else {
+                    LayoutFiles.importFrom(controls, getContentResolver(), uri);
+                    controls.saveNow();
+                    refresh();
+                    Toast.makeText(this, "Layout imported", Toast.LENGTH_SHORT).show();
+                }
+            } catch (java.io.IOException | RuntimeException e) {
+                Toast.makeText(this, (request == EXPORT_LAYOUT ? "Export failed: " : "Import failed: ") + e.getMessage(),
+                        Toast.LENGTH_LONG).show();
+            }
+        }
+    }
+}
