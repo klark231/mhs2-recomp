@@ -38,6 +38,9 @@ public final class GameActivity extends NativeActivity implements TouchPad.Host 
     static native void nativeTouch(long buttons, int sticksOn, float lx, float ly, float rx, float ry);
     static native void nativeTouchPoint(int action, float x, float y, long timeNs, int viewWidth, int viewHeight);
     static native void nativePad(float deadzone, float trigger, int rightAxes, long[] combos, long[] mapping);
+    // The console keyboard's answer (1 typed, 2 cancelled, 3 couldn't show): registered by libnnsdk itself
+    // (runtime/src/nnsdk/teclado_android.cpp), which asks for the box with askKeyboard
+    static native void keyboardResult(int state, String text);
 
     private Controls controls;
     private TouchPad pad;
@@ -342,6 +345,39 @@ public final class GameActivity extends NativeActivity implements TouchPad.Host 
         if (r == null || !r.available(controls.rumblePhone)) return false;
         r.test(controls.rumble, controls.rumblePhone);
         return true;
+    }
+
+    // ---- the console keyboard (nn::swkbd: the hunter's name and the like), in the settings menu's style ----------------
+
+    private android.app.Dialog keyboard;
+
+    // From one of the game's threads (teclado_android.cpp): the box opens on this activity's thread. Touch buttons are let
+    // go first, since the game waits on the text with whatever was held down.
+    public void askKeyboard(String title, String message, String guide, String initial, String ok, int max, boolean password,
+                            boolean multiline) {
+        runOnUiThread(() -> {
+            try {
+                if (pad != null) pad.releaseAll();
+                if (keyboard != null) keyboard.dismiss();  // (an older one: cancelled)
+                final android.app.Dialog[] mine = new android.app.Dialog[1];
+                mine[0] = new TextPrompt(this, SettingsMenu.usesChinese(this)).show(title, guide, initial, message, 0, max,
+                        password, multiline, text -> {
+                            if (keyboard == mine[0]) keyboard = null;
+                            keyboardResult(text != null ? 1 : 2, text);
+                        });
+                keyboard = mine[0];
+            } catch (RuntimeException e) {
+                System.err.println("[keyboard] couldn't show the text box: " + e);
+                keyboardResult(3, null);
+            }
+        });
+    }
+
+    // The game took its keyboard away: closed, as cancelled
+    public void closeKeyboard() {
+        runOnUiThread(() -> {
+            if (keyboard != null) keyboard.dismiss();
+        });
     }
 
     @Override

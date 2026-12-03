@@ -105,6 +105,33 @@ void JNICALL resultado(JNIEnv* env, jclass, jint e, jstring texto) {
     terminar(e == Aceptado || e == Cancelado ? Estado(e) : Fallo, t);
 }
 
+// El cuadro de la app (GameActivity.askKeyboard: TextPrompt, con el aspecto del menú de ajustes), si la actividad lo tiene:
+// su método, con resultado() registrado como su keyboardResult (una vez). nullptr: la actividad no lo tiene (otra app), y
+// se usa el cuadro del dex.
+std::atomic<bool> g_por_actividad{false};  // el cuadro abierto es el de la actividad
+jmethodID metodo_actividad(HiloJava& h) {
+    static std::mutex m;
+    static jmethodID metodo = nullptr;
+    static bool intentado = false;
+    std::lock_guard<std::mutex> lock(m);
+    if (intentado) return metodo;
+    intentado = true;
+    JNIEnv* env = h.env;
+    jclass clase = env->GetObjectClass(actividad());
+    jmethodID ask = clase ? env->GetMethodID(clase, "askKeyboard",
+                                             "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;"
+                                             "Ljava/lang/String;IZZ)V")
+                          : nullptr;
+    if (env->ExceptionCheck()) env->ExceptionClear(), ask = nullptr;
+    if (!ask) return nullptr;
+    const JNINativeMethod nativos[] = {{const_cast<char*>("keyboardResult"), const_cast<char*>("(ILjava/lang/String;)V"),
+                                        reinterpret_cast<void*>(resultado)}};
+    if (env->RegisterNatives(clase, nativos, 1) != JNI_OK || h.fallo("RegisterNatives (actividad)")) return nullptr;
+    metodo = ask;
+    printf("[teclado] cuadro de la app (GameActivity.askKeyboard)\n");
+    return metodo;
+}
+
 // La clase port.Teclado cargada del dex de dentro de la biblioteca (una vez; nullptr si no se pudo).
 jclass clase_teclado(HiloJava& h) {
     static std::mutex m;
@@ -159,13 +186,20 @@ bool abrir(const Pedido& p) {
         if (actual == Abierto) return false;  // ya hay uno a la vista
     } while (!g_estado.compare_exchange_weak(actual, Abierto));
     HiloJava h;
+    std::u16string inicial = p.inicial;
+    if (p.max > 0 && inicial.size() > size_t(p.max)) inicial.resize(size_t(p.max));
+    if (jmethodID ask = h.env ? metodo_actividad(h) : nullptr) {
+        g_por_actividad.store(true);
+        h.env->CallVoidMethod(actividad(), ask, h.java(p.titulo), h.java(p.mensaje), h.java(p.guia), h.java(inicial),
+                              h.java(p.ok), jint(p.max), jboolean(p.clave), jboolean(p.lineas));
+        if (!h.fallo("GameActivity.askKeyboard")) return true;
+        g_por_actividad.store(false);  // (y el del dex, abajo)
+    }
     jclass clase = h.env ? clase_teclado(h) : nullptr;
     if (!clase) {
         g_estado.store(-1);
         return false;
     }
-    std::u16string inicial = p.inicial;
-    if (p.max > 0 && inicial.size() > size_t(p.max)) inicial.resize(size_t(p.max));
     jmethodID abrir_java = h.env->GetStaticMethodID(
         clase, "abrir",
         "(Landroid/app/Activity;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;"
@@ -200,6 +234,14 @@ void cerrar() {
 #ifdef __ANDROID__
     if (g_estado.load() != Abierto) return;
     HiloJava h;
+    if (g_por_actividad.load()) {
+        if (!h.env) return;
+        jclass c = h.env->GetObjectClass(actividad());
+        jmethodID cerrar_app = c ? h.env->GetMethodID(c, "closeKeyboard", "()V") : nullptr;
+        if (!h.fallo("closeKeyboard") && cerrar_app) h.env->CallVoidMethod(actividad(), cerrar_app);
+        h.fallo("GameActivity.closeKeyboard");
+        return;
+    }
     jclass clase = h.env ? clase_teclado(h) : nullptr;
     if (!clase) return;
     jmethodID cerrar_java = h.env->GetStaticMethodID(clase, "cerrar", "(Landroid/app/Activity;)V");

@@ -16,7 +16,9 @@ own ARM64 code runs directly on the device's CPU, while this project reimplement
 > data (saves, cache, log, settings) in separate folders if you like; on-screen touch controls with a layout editor,
 > combos, custom pictures and layout export/import; a settings menu (gear button or Android's Back) with Display,
 > Graphics, Frame generation (your own Lossless.dll), Performance, Touch controls, Controller (dead zone, triggers,
-> button mapping, custom bindings, haptic strength) and Debug (bug report). English and Simplified Chinese.
+> button mapping, custom bindings, haptic strength) and Debug (bug report). English and Simplified Chinese. The MH Rise
+> fork's performance overlay (FPS, frame time and 1 % low, CPU, GPU, memory, heat, shaders building; position, size,
+> layout, opacity), its FPS limits (20, 25, 30, 40, 45, 60) and its themed text box for names.
 
 > **Free, unofficial fan project.** Not affiliated with, endorsed or sponsored by the console maker or
 > Capcom. All trademarks belong to their owners. This repository contains **no game code and no game assets**. To use

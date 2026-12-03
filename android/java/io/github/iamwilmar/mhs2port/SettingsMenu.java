@@ -231,10 +231,44 @@ final class SettingsMenu {
                 tr("Keep the status and navigation bars on screen while playing. Off: they're hidden, and a swipe in from "
                         + "the edge brings them back for a moment. Takes effect the next time you come back to the game.", "显示状态栏和导航栏。关闭后仍可从边缘滑动临时显示。下次返回游戏时生效。"),
                 SYSTEM_BARS, false);
-        flag(tr("FPS counter", "帧率计数器"), tr("The fps number in the corner of the screen. Applies at once.", "在屏幕角落显示帧率。立即生效。"),
-                "sin_fps", true);
-        note(tr("Swipe in from the right edge during the game for the game's own panel: the FPS counter, TV mode and "
-                + "the bug report.", "游戏中从右边缘向内滑动可打开游戏自带面板：帧率计数器、电视模式和错误报告。"));
+
+        header(tr("FPS counter", "帧率计数器"));
+        flag(tr("FPS counter", "帧率计数器"), tr("The fps number on the screen.", "在屏幕上显示帧率。"), "sin_fps", true);
+        choice(tr("Overlay position", "悬浮窗位置"), tr("Where the counter and the box sit on the screen. Applies at once.", "帧率与指标框在屏幕上的位置。立即生效。"),
+                new String[] {tr("Top left", "左上"), tr("Top middle", "上中"), tr("Top right", "右上"),
+                        tr("Bottom left", "左下"), tr("Bottom middle", "下中"), tr("Bottom right", "右下")},
+                () -> iniInt("hud_pos", 0, 5, 0), v -> ini.set("hud_pos", String.valueOf(v)));
+        choice(tr("Overlay size", "悬浮窗大小"), tr("Size of the text in the box. Applies at once.", "指标框的文字大小。立即生效。"),
+                new String[] {tr("Small", "小"), tr("Normal", "标准"), tr("Large", "大")},
+                () -> iniInt("hud_size", 0, 2, 1), v -> ini.set("hud_size", String.valueOf(v)));
+        choice(tr("Overlay layout", "悬浮窗布局"), tr("Vertical: one line per item. Horizontal: all items in one row along the edge, "
+                        + "like Winlator's. Applies at once.", "纵向：每项一行。横向：所有项目排成一行。立即生效。"),
+                new String[] {tr("Vertical", "纵向"), tr("Horizontal", "横向")},
+                () -> iniInt("hud_horizontal", 0, 1, 0), v -> ini.set("hud_horizontal", String.valueOf(v)));
+        final int[] opacities = {100, 80, 60, 40, 20, 0};
+        choice(tr("Overlay opacity", "悬浮窗不透明度"), tr("How much of the box's background covers the game; the text stays solid. "
+                        + "0 leaves only the text. Applies at once.", "指标框背景遮住游戏画面的程度，文字始终不透明。0：仅显示文字。立即生效。"),
+                new String[] {"100 %", "80 %", "60 %", "40 %", "20 %", "0 %"}, () -> {
+                    final int cur = iniInt("hud_opacity", 0, 100, 100);
+                    int best = 0;
+                    for (int i = 1; i < opacities.length; i++)
+                        if (Math.abs(opacities[i] - cur) < Math.abs(opacities[best] - cur)) best = i;
+                    return best;
+                }, v -> ini.set("hud_opacity", String.valueOf(opacities[v])));
+
+        header(tr("Performance overlay", "性能监视"));
+        note(tr("More lines under the FPS counter, each on its own. With any of them on, the counter becomes a small box "
+                + "that also shows how many of the fps are real when frame generation is on. All apply at once.", "在帧率下方显示所选指标。启用帧生成时也会显示实际渲染帧率。立即生效。"));
+        flag(tr("Frame time", "帧时间"), tr("How long the game's frames take (ms), and the 1 % low: the fps of its slowest frames, "
+                + "which is what you feel as stutter.", "显示每帧耗时（毫秒）及 1% Low 帧率，反映最慢一组帧的表现。"), "no_hud_frametime", true);
+        flag(tr("CPU usage", "CPU 占用率"), tr("How much of the phone's CPU the game uses, all cores together.", "游戏使用的 CPU 比例，合计所有核心。"), "no_hud_cpu", true);
+        flag(tr("GPU usage", "GPU 占用率"), tr("How busy the GPU is. Only where the phone lets apps read it (many Adreno and MediaTek "
+                + "phones do; the others show N/A).", "GPU 的繁忙程度。许多 Adreno 和联发科设备允许读取；无法读取时显示 N/A。"), "no_hud_gpu", true);
+        flag(tr("Memory", "内存"), tr("The game's own RAM, then the phone's used / total.", "显示游戏内存，以及设备已用和总内存。"), "no_hud_ram", true);
+        flag(tr("Heat", "发热"), tr("How close the phone is to slowing itself down from heat (Android's own measure, Android 12 and "
+                + "later): at 100 % it throttles hard. Yellow from 80 %, red from 95 %.", "Android 12 及以上显示系统热压力。80% 起为黄色，95% 起为红色，达到 100% 时会明显降频。"), "no_hud_heat", true);
+        flag(tr("Shaders building", "正在编译着色器"), tr("Pipelines being made in the background right now. Above 0, a new effect or area is "
+                + "being prepared: short hitches then are that.", "正在后台构建的管线数量。大于零时正在准备新区域或特效，可能出现短暂停顿。"), "no_hud_shaders", true);
 
         header(tr("Touch controls drawing", "触控绘制"));
         toggle(tr("Draw controls with the GPU", "使用 GPU 绘制触控按键"),
@@ -256,11 +290,20 @@ final class SettingsMenu {
 
     private void buildGraphics() {
         header(tr("Picture", "图像"));
-        flag(tr("60 fps", "60 帧"),
-                tr("The game asks for 60 fps where it can. In town the GPU of most phones doesn't keep up and it settles "
-                        + "between 40 and 50. Off: 30, steadier and cooler. Applies at once.",
-                        "让游戏尽可能以 60 帧运行。多数手机在城镇中跟不上，会在 40 到 50 帧之间。关闭：30 帧，更稳定、发热更低。立即生效。"),
-                "60fps", false);
+        final String[] caps = {null, "fps_20", "fps_25", "fps_40", "fps_45", "60fps"};
+        choice(tr("FPS limit", "帧率上限"),
+                tr("The game measures how long each frame takes, so at any of these it runs at its normal speed: fewer fps "
+                        + "save GPU, heat and battery with no slow motion. 30 is the console's. 40 is even on 120 Hz screens; "
+                        + "on a 60 Hz one, 40 and 45 judder a little. At 60 most phones settle between 40 and 50 in town. "
+                        + "Applies at once.",
+                        "游戏会测量每帧耗时，因此在这些帧率下都以正常速度运行：降低帧率可节省 GPU、发热和电量，不会变慢。30 为主机原帧率。40 帧适合 120 Hz 屏，在 60 Hz 屏上 40 和 45 帧可能轻微抖动。设为 60 时多数手机在城镇中为 40 到 50 帧。立即生效。"),
+                new String[] {tr("30 (the console's)", "30（主机默认）"), "20", "25", "40", "45", "60"}, () -> {
+                    for (int i = caps.length - 1; i > 0; i--)
+                        if (has(caps[i])) return i;
+                    return 0;
+                }, v -> {
+                    for (int i = 1; i < caps.length; i++) put(caps[i], i == v);
+                });
         flag(tr("FSR upscaling", "FSR 超分辨率"),
                 tr("AMD FSR 1 takes the game's picture to the screen sharper than a plain scale. It steps down by itself when "
                         + "the GPU is short of time. Off: linear scaling, a little cheaper. Applies at once.",
@@ -271,11 +314,6 @@ final class SettingsMenu {
                         + "default; 4x is a little lighter; off is the console's look. For new textures: reopen the game to see "
                         + "it everywhere.", "各向异性过滤让倾斜视角下的地面和墙面纹理保持清晰。16x 为默认；4x 略轻；关闭为主机原画面。对新加载的纹理生效，重启游戏后全部生效。"),
                 new String[] {"16x", "4x", tr("Off", "关")}, new String[] {null, "af_4x", "sin_af"});
-        flag(tr("Sharper shadows", "更清晰的阴影"),
-                tr("Shadow maps at twice their size: finer shadow edges, about 6 MB more GPU memory and some more GPU work. "
-                        + "For the shadows made after it's turned on: reopen the game to see it everywhere.",
-                        "阴影贴图尺寸加倍：阴影边缘更细腻，多占用约 6 MB 显存并增加一些 GPU 负载。对开启后生成的阴影生效，重启游戏后全部生效。"),
-                "sombras_2x", false);
     }
 
     private void buildFrameGen() {
@@ -1218,10 +1256,21 @@ final class SettingsMenu {
     // Every switch this menu writes as a file, so Restore default settings clears them (TV mode and the face buttons too;
     // the debug-only ones the runtime knows stay as they are).
     private static final String[] SWITCHES = {
-        "60fps", "sin_fsr", "af_4x", "sin_af", "sombras_2x", "lsfg", "lsfg_flujo_50", "lsfg_flujo_100", "lsfg_media",
+        "60fps", "fps_20", "fps_25", "fps_40", "fps_45", "sin_fsr", "af_4x", "sin_af", "no_hud_frametime", "no_hud_cpu",
+        "no_hud_gpu", "no_hud_ram", "no_hud_heat", "no_hud_shaders", "lsfg", "lsfg_flujo_50", "lsfg_flujo_100", "lsfg_media",
         "lsfg_sin_guarda", "sin_precalentado", "sin_pipelines_async", "sin_afinidad", "video_hw", "registro", "botones_xbox",
         "botones_retro", "sin_fps", TV_MODE, SYSTEM_BARS,
     };
+
+    // A number from mhs2.ini within lo..hi (def when it isn't there or isn't a number)
+    private int iniInt(String name, int lo, int hi, int def) {
+        try {
+            final String v = ini.get(name);
+            if (v != null && !v.trim().isEmpty()) return Math.max(lo, Math.min(hi, Integer.parseInt(v.trim())));
+        } catch (NumberFormatException ignored) {
+        }
+        return def;
+    }
 
     private boolean has(String name) {
         return Ini.fileOn(folder, name);

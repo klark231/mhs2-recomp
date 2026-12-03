@@ -42,8 +42,9 @@ final class TextPrompt {
         this.scale = SettingsMenu.sizeFactor(activity);
     }
 
-    void show(String header, String guide, String initial, String error, int minLength, int maxLength, boolean password,
-              boolean multiline, Answer answer) {
+    // The box, shown (dismiss() closes it as Cancel)
+    Dialog show(String header, String guide, String initial, String error, int minLength, int maxLength, boolean password,
+                boolean multiline, Answer answer) {
         final Dialog d = new Dialog(activity);
         d.requestWindowFeature(Window.FEATURE_NO_TITLE);
         LinearLayout box = new LinearLayout(activity);
@@ -134,6 +135,7 @@ final class TextPrompt {
         }
         d.show();
         edit.requestFocus();
+        return d;
     }
 
     // ---- pieces (same as the settings menu) ------------------------------------------------------------------------

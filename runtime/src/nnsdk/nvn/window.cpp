@@ -1586,25 +1586,32 @@ void nvn::present(Window& w, int index) {
     {
         using clock = std::chrono::steady_clock;
         static clock::time_point next = clock::now();
-        static int logged_interval = 0;
-        const bool fps60 = NVN_FLAG("60fps");
+        static int64_t logged_period = 0;
+        // FPS limit (Settings → Graphics, live): <datos>/fps_20, fps_25, fps_40, fps_45 or 60fps; none: 30.
+        const int cap = NVN_FLAG("60fps") ? 60 : NVN_FLAG("fps_45") ? 45 : NVN_FLAG("fps_40") ? 40
+                        : NVN_FLAG("fps_25") ? 25 : NVN_FLAG("fps_20") ? 20 : 0;
+        const bool fps60 = cap == 60;
         game_max_fps(fps60);
         // MH Stories 2 pide intervalo 1 en todas partes, pero en el pueblo la GPU no baja de ~20 ms (44-48 fps, a
         // tirones): fijo a 30 (intervalo 2), como en la consola (con LSFG, 30 reales + 30 generados, no convenció). MT mide
-        // su paso (mDeltaTime), así que a 30 va a su velocidad. Las cargas (3) siguen como las pide. <datos>/60fps: libre.
-        const int interval = fps60 ? 1 : std::max(w.present_interval, 2);
+        // su paso (mDeltaTime), así que a 30 va a su velocidad, y a cualquier otro límite también: con uno del menú el
+        // frame dura 1/límite (presentando a intervalo 1; FIFO pone uno por vsync y este ritmo el resto). Las cargas (3)
+        // siguen como las pide salvo con 60fps, como antes.
+        const bool capped = cap != 0 && (fps60 || w.present_interval < 3);
+        const int interval = capped ? 1 : std::max(w.present_interval, 2);
         set_present_interval(interval);
-        dynamic_resolution(interval);
+        const int64_t period_ns = capped ? 1'000'000'000LL / cap : 16'666'667LL * interval;
+        dynamic_resolution(static_cast<int>((period_ns + 8'333'333) / 16'666'667));
         xc3_resolution();
-        if (interval != logged_interval) {
-            NVN_LOG("ritmo de presentación: intervalo %d%s\n", interval,
-                    fps60 ? " (forzado por <datos>/60fps)" : w.present_interval <= 1 ? " (fijo a 30; el juego pide 1)" : "");
-            logged_interval = interval;
+        if (period_ns != logged_period) {
+            NVN_LOG("ritmo de presentación: %.1f ms por frame (%.0f fps)%s\n", period_ns / 1e6, 1e9 / period_ns,
+                    capped ? " (límite del menú)" : w.present_interval <= 1 ? " (fijo a 30; el juego pide 1)" : "");
+            logged_period = period_ns;
         }
-        const auto period = std::chrono::microseconds(16667) * interval;
-        // A intervalo 2 se despierta 2 ms antes (FIFO pone el resto). A 1, en `next`: un frame de menos de 16,7 ms
-        // le cuenta al juego como uno entero y lo aceleraría un poco.
-        const auto early = std::chrono::milliseconds(interval == 1 ? 0 : 2);
+        const auto period = std::chrono::nanoseconds(period_ns);
+        // Con frames de más de 20 ms se despierta 2 ms antes (FIFO pone el resto). A 60, en `next`: un frame de menos de
+        // 16,7 ms le cuenta al juego como uno entero y lo aceleraría un poco.
+        const auto early = std::chrono::milliseconds(period_ns > 20'000'000 ? 2 : 0);
         auto now = clock::now();
         if (now < next - early) std::this_thread::sleep_until(next - early);
         next = std::max(next + period, clock::now() + period / 2);

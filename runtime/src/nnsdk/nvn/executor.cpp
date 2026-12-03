@@ -42,6 +42,7 @@
 #include "nnsdk/os.h"
 #include "nnsdk/watch.h"
 #include "nnsdk/nvn/fsr.h"
+#include "nnsdk/nvn/hud.h"
 #include "nnsdk/nvn/lsfg/framegen.h"
 #include "nnsdk/nvn/flags.h"
 #include "nnsdk/runtime.h"
@@ -6665,6 +6666,21 @@ bool Executor::ensure_image(Texture& t, VkCommandBuffer cmd) {
     // profundidad 4x más grandes (quads y mallas de personajes: poca cosa). Sin copias de textura entre estos mapas en
     // las trazas (copy_texture no escala). Una imagen creada con el interruptor en otro estado sigue con su escala.
     t.scale = 1;
+    // Probe for the shadow and resolution settings (Settings → Graphics): each new shape of depth image and of render
+    // target the game makes, once, in log.txt ("[probe]"). Which ones are the shadow maps and the 3D scene's targets is
+    // what those settings will scale.
+    {
+        static std::mutex probe_mutex;
+        static std::set<std::tuple<int, int, int, int, int, int>> seen;
+        // (depth, COMPRESSIBLE 0x8 as render targets usually are, or a big one without mips: a likely render target)
+        const bool rt = depth || (t.desc.flags & 0x8) || (t.desc.levels <= 1 && t.desc.width >= 256 && t.desc.height >= 144);
+        std::lock_guard probe_lock(probe_mutex);
+        if (rt && seen.size() < 96 &&
+            seen.insert({static_cast<int>(format), t.desc.width, t.desc.height, t.desc.depth, t.desc.levels, target}).second)
+            NVN_LOG("[probe] %s %dx%d x%d, %d mip(s), vk format %d, target %d, flags %#x, %d sample(s)\n",
+                    depth ? "depth" : "image", t.desc.width, t.desc.height, std::max(t.desc.depth, 1),
+                    std::max(t.desc.levels, 1), static_cast<int>(format), target, t.desc.flags, std::max(t.desc.samples, 1));
+    }
     if (format == VK_FORMAT_D16_UNORM && target == kTarget2D && t.desc.levels <= 1 && t.desc.samples <= 1 &&
         t.desc.width == t.desc.height && (t.desc.width == 512 || t.desc.width == 256) && NVN_FLAG("sombras_2x"))
         t.scale = 2;
@@ -11708,6 +11724,7 @@ VkPipeline Executor::pipeline(const cmd::Draw& d, VkRenderPass rp, Layout& l, ui
             async_pending_.insert(h);
             async_queue_.push_back(job);
         }
+        hud::shader_queued();
         async_cv_.notify_all();
         g_drop_stats.pipelines_async.fetch_add(1, std::memory_order_relaxed);
         if (!particle_capture) {  // espera acotada (wait_async): casi todas están en unos ms
@@ -16854,6 +16871,7 @@ void Executor::async_loop(bool helper) {
             if (!abandoned && ok) async_ready_[job.h] = p;
             else if (!abandoned) async_retry_.insert(job.h);
         }
+        hud::shader_done();
         async_done_cv_.notify_all();  // NvnSubmit puede estar esperándola (wait_async)
         if (abandoned && p) {  // NvnSubmit no pudo esperarla (un pase de una vez) y la creó él
             vkDestroyPipeline(device, p, nullptr);
