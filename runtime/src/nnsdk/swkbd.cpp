@@ -49,7 +49,16 @@ struct String {
 };
 struct UserWord;
 struct AppearArg;
-struct ChangedStringArg;
+// What the ChangedString callbacks get: the text as the applet's reply has it (as DecidedEnter: UTF-16 or, in UTF-8 mode,
+// 0x7d4 bytes), then the applet's own ChangedStringArg: the length in UTF-16 characters, the prediction range and the
+// cursor. The real keyboard sends one of these on every key; the decided text is sent once before DecidedEnter.
+struct ChangedStringArg {
+    char16_t text[502];
+    int32_t length;
+    int32_t dictionary_start;
+    int32_t dictionary_end;
+    int32_t cursor;
+};
 struct MovedCursorArg;
 // Lo que recibe el callback de DecidedEnter (main+0x6fa7adc): el texto en UTF-16 y su longitud en caracteres.
 struct DecidedEnterArg {
@@ -64,7 +73,13 @@ struct DecidedEnterArgUtf8 {
     int32_t length;
 };
 static_assert(sizeof(DecidedEnterArgUtf8) == 0x7d8);
-struct ChangedStringArgUtf8;
+struct ChangedStringArgUtf8 {
+    char text[0x7d4];
+    int32_t length;
+    int32_t dictionary_start;
+    int32_t dictionary_end;
+    int32_t cursor;
+};
 struct MovedCursorArgUtf8;
 struct Rect {
     int16_t x, y, width, height;
@@ -646,6 +661,28 @@ State InlineKeyboard::Calc() {
     // si lo pidió con SetUtf8Mode o si solo puso ese (MH Stories 2: main+0x144bed0 copia 2001 bytes del texto y la
     // longitud), si no en UTF-16. Sin ninguno de los dos, DecidedCancel.
     auto decide = [](Impl& k, const std::u16string& text) {
+        // First the text as typed (ChangedString), as the real keyboard does while the player types: a game that fills
+        // its field from it (and only takes DecidedEnter as "done") otherwise kept its old text and opened the keyboard
+        // again with it.
+        if (k.changed_string_utf8 && (k.utf8 || !k.changed_string)) {
+            const std::string utf8 = utf16_to_utf8(text.data(), text.size());
+            auto* arg = new ChangedStringArgUtf8{};
+            const size_t n = std::min<size_t>(utf8.size(), sizeof arg->text - 1);
+            memcpy(arg->text, utf8.data(), n);
+            arg->length = static_cast<int32_t>(utf8_to_utf16(utf8.substr(0, n)).size());
+            arg->dictionary_start = arg->dictionary_end = arg->cursor = arg->length;
+            printf("[swkbd] teclado en línea: ChangedString (UTF-8) «%s»\n", arg->text);
+            k.changed_string_utf8(arg);
+            delete arg;
+        } else if (k.changed_string) {
+            auto* arg = new ChangedStringArg{};
+            const size_t n = std::min<size_t>(text.size(), 501);
+            memcpy(arg->text, text.data(), n * sizeof(char16_t));
+            arg->length = arg->dictionary_start = arg->dictionary_end = arg->cursor = static_cast<int32_t>(n);
+            printf("[swkbd] teclado en línea: ChangedString «%s»\n", utf16_to_utf8(arg->text, n).c_str());
+            k.changed_string(arg);
+            delete arg;
+        }
         if (k.decided_enter_utf8 && (k.utf8 || !k.decided_enter)) {
             const std::string utf8 = utf16_to_utf8(text.data(), text.size());
             auto* arg = new DecidedEnterArgUtf8{};
@@ -711,7 +748,11 @@ void InlineKeyboard::Appear(const AppearArg& arg) {
     // Longitudes fuera de lo razonable (otro formato de AppearArg): sin límite, el juego valida al recibir el texto.
     const bool sane = arg.text_max_length > 0 && arg.text_max_length <= 500;
     k.min_length = sane && arg.text_min_length > 0 && arg.text_min_length <= arg.text_max_length ? arg.text_min_length : 0;
-    printf("[swkbd] teclado en línea: Appear (de %d a %d caracteres)\n", arg.text_min_length, arg.text_max_length);
+    printf("[swkbd] teclado en línea: Appear (de %d a %d caracteres; utf8 %d, callbacks: changed %d/%d decided %d/%d cancel %d "
+           "finished %d, texto «%s»)\n", arg.text_min_length, arg.text_max_length, k.utf8, k.changed_string != nullptr,
+           k.changed_string_utf8 != nullptr, k.decided_enter != nullptr, k.decided_enter_utf8 != nullptr,
+           k.decided_cancel != nullptr, k.finished_keyboard != nullptr,
+           utf16_to_utf8(k.text.text, length16(k.text.text, 501)).c_str());
     if (k.dialog_open) return;  // el que ya está abierto sigue valiendo
     if (android_ui::disponible()) {
         android_ui::Pedido p;
