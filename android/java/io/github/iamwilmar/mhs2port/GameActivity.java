@@ -350,6 +350,7 @@ public final class GameActivity extends NativeActivity implements TouchPad.Host 
     // ---- the console keyboard (nn::swkbd: the hunter's name and the like), in the settings menu's style ----------------
 
     private android.app.Dialog keyboard;
+    private int keyboardSerial;  // the request the open box answers (askKeyboard)
 
     // From one of the game's threads (teclado_android.cpp): the box opens on this activity's thread. Touch buttons are let
     // go first, since the game waits on the text with whatever was held down.
@@ -358,14 +359,17 @@ public final class GameActivity extends NativeActivity implements TouchPad.Host 
         runOnUiThread(() -> {
             try {
                 if (pad != null) pad.releaseAll();
-                if (keyboard != null) keyboard.dismiss();  // (an older one: cancelled)
-                final android.app.Dialog[] mine = new android.app.Dialog[1];
-                mine[0] = new TextPrompt(this, SettingsMenu.usesChinese(this)).show(title, guide, initial, message, 0, max,
+                // Only the newest box answers: one still open from before is closed without a word, or its "cancelled"
+                // would land on this request and the game would open the keyboard again, and again.
+                final int serial = ++keyboardSerial;
+                if (keyboard != null) keyboard.dismiss();
+                keyboard = new TextPrompt(this, SettingsMenu.usesChinese(this)).show(title, guide, initial, message, 0, max,
                         password, multiline, text -> {
-                            if (keyboard == mine[0]) keyboard = null;
+                            if (serial != keyboardSerial) return;
+                            keyboard = null;
+                            if (pad != null) pad.releaseAll();
                             keyboardResult(text != null ? 1 : 2, text);
                         });
-                keyboard = mine[0];
             } catch (RuntimeException e) {
                 System.err.println("[keyboard] couldn't show the text box: " + e);
                 keyboardResult(3, null);

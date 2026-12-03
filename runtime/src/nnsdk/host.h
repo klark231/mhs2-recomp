@@ -15,6 +15,10 @@ struct NnsdkInput {
     // soltado, para que un toque más corto que un frame no se pierda entre dos lecturas del juego.
     std::atomic<uint64_t> latched{0};
     std::atomic<int64_t> latched_until_ns{0};
+    // Botones que el juego no ve hasta que se suelten: los que estaban pulsados al abrirse o cerrarse el cuadro de texto
+    // (teclado_android.cpp). Si no, la A con que se aceptó el nombre (o la que abrió el cuadro) le llegaba al juego como
+    // una pulsación nueva y volvía a abrir el teclado, una y otra vez. nn::hid quita de aquí cada uno al soltarse.
+    std::atomic<uint64_t> suppressed{0};
     // En el otro sentido: la vibración que pide el juego (nn::hid::SendVibrationValue), ya reducida al único motor de
     // la consola (0 parado, 1..255 la amplitud del vibrador de Android). La escribe nn::hid y la aplica el loader, que
     // es quien tiene la actividad de Java (el vibrador no tiene API nativa). rumble_serial sube con cada cambio: el

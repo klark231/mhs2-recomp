@@ -36,14 +36,17 @@ public:
     enum SkipMode : int { SkipMode_NotSkip = 0, SkipMode_SkipAtSignCheck = 1 };
 
     [[gnu::visibility("default")]] ProfanityFilter();
-    virtual ~ProfanityFilter();
-    virtual uint32_t GetContentVersion();
-    virtual Result CheckProfanityWords(uint32_t* results, uint32_t patterns, const char** words, size_t count);
-    virtual Result MaskProfanityWordsInText(int* count, char* text, uint32_t patterns);
-    virtual Result CheckProfanityWords(uint32_t* results, uint32_t patterns, const uint16_t** words, size_t count);
-    virtual Result CheckProfanityWords(uint32_t* results, uint32_t patterns, const char16_t** words, size_t count);
-    virtual Result MaskProfanityWordsInText(int* count, uint16_t* text, uint32_t patterns);
-    virtual Result MaskProfanityWordsInText(int* count, char16_t* text, uint32_t patterns);
+    // (Exported too: MH Stories 2 imports GetContentVersion and the UTF-8 MaskProfanityWordsInText and calls them
+    // directly, not through the vtable. Before, they fell to the loader's stubs: the name the player typed went through a
+    // stub that left the masked count unwritten, the game rejected it and opened the keyboard again with "Leo".)
+    [[gnu::visibility("default")]] virtual ~ProfanityFilter();
+    [[gnu::visibility("default")]] virtual uint32_t GetContentVersion();
+    [[gnu::visibility("default")]] virtual Result CheckProfanityWords(uint32_t* results, uint32_t patterns, const char** words, size_t count);
+    [[gnu::visibility("default")]] virtual Result MaskProfanityWordsInText(int* count, char* text, uint32_t patterns);
+    [[gnu::visibility("default")]] virtual Result CheckProfanityWords(uint32_t* results, uint32_t patterns, const uint16_t** words, size_t count);
+    [[gnu::visibility("default")]] virtual Result CheckProfanityWords(uint32_t* results, uint32_t patterns, const char16_t** words, size_t count);
+    [[gnu::visibility("default")]] virtual Result MaskProfanityWordsInText(int* count, uint16_t* text, uint32_t patterns);
+    [[gnu::visibility("default")]] virtual Result MaskProfanityWordsInText(int* count, char16_t* text, uint32_t patterns);
 
     [[gnu::visibility("default")]] Result Initialize(void* work, unsigned long size, bool check_desired_language);
     [[gnu::visibility("default")]] Result Initialize(void* work, unsigned long size);

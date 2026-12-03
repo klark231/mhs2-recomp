@@ -247,6 +247,12 @@ void fill_state(void* state, NpadIdType id, uint32_t style) {
         else
             in->latched.fetch_and(~latched);
     }
+    // Los que siguen pulsados desde el cuadro de texto no cuentan; los ya soltados vuelven a contar (host.h: suppressed)
+    if (const uint64_t muted = in->suppressed.load()) {
+        const uint64_t still = muted & in->buttons.load();
+        if (still != muted) in->suppressed.fetch_and(still);
+        buttons &= ~muted;
+    }
     out->buttons = buttons;
     // DEPURACIÓN (<datos>/traza_sticks, en vivo): los dos sticks pulsados a la vez (L3+R3) piden la traza completa del frame
     // siguiente, para efectos que duran poco (se disparan jugando). Como mucho una cada 20 s; el juego se para mientras se

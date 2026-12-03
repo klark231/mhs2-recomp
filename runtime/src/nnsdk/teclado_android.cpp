@@ -10,6 +10,9 @@
 
 #include "nnsdk/teclado_android.h"
 
+#include "nnsdk/host.h"
+#include "nnsdk/runtime.h"
+
 #include <unistd.h>
 
 #include <atomic>
@@ -43,7 +46,17 @@ std::atomic<int> g_estado{-1};
 std::mutex g_texto_mutex;
 std::u16string g_texto;
 
+// Lo pulsado ahora (también lo enganchado unos frames) no le llega al juego hasta soltarlo: al abrir el cuadro, y al
+// cerrarlo con la A del mando o el dedo aún en el botón A de la pantalla (host.h: suppressed).
+void silenciar_pulsados() {
+    if (NnsdkInput* in = nnsdk::host().input) {
+        in->suppressed.fetch_or(in->buttons.load() | in->latched.load());
+        in->latched.store(0);
+    }
+}
+
 void terminar(Estado e, const std::u16string& texto = {}) {
+    silenciar_pulsados();
     {
         std::lock_guard<std::mutex> lock(g_texto_mutex);
         g_texto = texto;
@@ -188,6 +201,7 @@ bool abrir(const Pedido& p) {
     HiloJava h;
     std::u16string inicial = p.inicial;
     if (p.max > 0 && inicial.size() > size_t(p.max)) inicial.resize(size_t(p.max));
+    silenciar_pulsados();
     if (jmethodID ask = h.env ? metodo_actividad(h) : nullptr) {
         g_por_actividad.store(true);
         h.env->CallVoidMethod(actividad(), ask, h.java(p.titulo), h.java(p.mensaje), h.java(p.guia), h.java(inicial),
