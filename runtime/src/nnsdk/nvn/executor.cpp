@@ -5991,7 +5991,9 @@ void Executor::run(const std::vector<const CommandList*>& lists, const std::vect
     per_stage_keys_ = NVN_FLAG("pipelines_por_etapa");
     const bool every_8 = NVN_FLAG("perfil_cada_8");
     prof_every_ = every_8 ? kProfileEvery : 64;
-    prof_timing_ = frame_ % prof_every_ == 0 && NVN_FLAG("registro");  // los tiempos por draw, solo depurando
+    // The per-draw times: with the detailed log, and with Settings → Debug → Performance stats (from MH Rise's port),
+    // since where the executor's time goes in a heavy spot is what those reports are for
+    prof_timing_ = frame_ % prof_every_ == 0 && (NVN_FLAG("registro") || NVN_FLAG("perf_stats"));
     // Las claves por etapa (un hash y un insert por draw) solo en los frames medidos: el conjunto es acumulado.
     prof_count_stage_keys_ = NVN_FLAG("registro") && (every_8 || prof_timing_);
     if (prof_timing_ && prof_timed_frame_ != frame_) prof_timed_frame_ = frame_, prof_timed_frames_++;
@@ -17900,8 +17902,9 @@ void Executor::profile_frame() {
     if (frame_ % period) return;
     std::lock_guard lock(g_mutex);
     // Sin <datos>/registro, solo lo que hace falta (guardar la caché de pipelines): el perfil lee /proc, recorre la
-    // memoria y escribe una docena de líneas en la SD cada 10 s.
-    if (!NVN_FLAG("registro")) {
+    // memoria y escribe una docena de líneas en la SD cada 10 s. perf_stats (Settings → Debug → Performance stats):
+    // just the profile, without the rest of the detailed log.
+    if (!NVN_FLAG("registro") && !NVN_FLAG("perf_stats")) {
         save_pipeline_cache();
         save_pipeline_records();
         load_period_ = LoadProf{};

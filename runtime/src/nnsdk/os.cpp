@@ -26,6 +26,7 @@
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -843,6 +844,52 @@ thread_local SpinState t_spin;
 // Cuentas de YieldThread para el log (las suma YieldThread: las llamadas, de 256 en 256 por hilo).
 std::atomic<uint64_t> g_yield_calls{0}, g_yield_naps{0};
 
+// Settings → Debug → Performance stats (perf_stats, or the detailed log; from MH Rise's port): every 10 s, the CPU
+// time of the busiest threads ("[os] threads, CPU over 10 s"), to see what a slow phone spends its cores on.
+void log_thread_cpu(int64_t now) {
+    static std::unordered_map<pid_t, int64_t> last_cpu;
+    static int64_t last = 0;
+    const double secs = last ? (now - last) / 1e9 : 0;
+    last = now;
+    struct Row {
+        pid_t tid;
+        double cpu_ms;
+    };
+    std::vector<Row> rows;
+    double total = 0;
+    if (DIR* dir = opendir("/proc/self/task")) {
+        while (const dirent* e = readdir(dir)) {
+            const pid_t tid = static_cast<pid_t>(atoi(e->d_name));
+            if (tid <= 0) continue;
+            const clockid_t clock = static_cast<clockid_t>((~static_cast<unsigned>(tid) << 3) | 6);  // the thread's CPU clock
+            timespec ts{};
+            if (clock_gettime(clock, &ts) != 0) continue;
+            const int64_t cpu = int64_t{ts.tv_sec} * 1'000'000'000 + ts.tv_nsec;
+            auto it = last_cpu.find(tid);
+            const int64_t d = it == last_cpu.end() ? 0 : cpu - it->second;
+            last_cpu[tid] = cpu;
+            if (secs <= 0) continue;
+            total += d / 1e6 / secs;
+            rows.push_back({tid, d / 1e6 / secs});
+        }
+        closedir(dir);
+    }
+    if (secs <= 0 || rows.empty()) return;
+    std::sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) { return a.cpu_ms > b.cpu_ms; });
+    std::string line;
+    for (size_t i = 0; i < rows.size() && i < 12; i++) {
+        char name[32] = "?", path[64], buf[96];
+        snprintf(path, sizeof path, "/proc/self/task/%d/comm", rows[i].tid);
+        if (FILE* f = fopen(path, "r")) {
+            if (fgets(name, sizeof name, f)) name[strcspn(name, "\n")] = 0;
+            fclose(f);
+        }
+        snprintf(buf, sizeof buf, " %s %.0f ms/s;", name, rows[i].cpu_ms);
+        line += buf;
+    }
+    printf("[os] threads, CPU over %.0f s (%.0f ms/s in all):%s\n", secs, total, line.c_str());
+}
+
 // DEPURACIÓN (con <datos>/registro), cada ~10 s desde refresh_critical_threads: si la caché por hilo de los registros,
 // el freno de YieldThread y el apartado de los hilos que giran están actuando y cuánto.
 void log_thread_stats(int64_t now) {
@@ -850,13 +897,14 @@ void log_thread_stats(int64_t now) {
     if (now < next) return;
     const bool first = next == 0;
     next = now + 10'000'000'000;
+    if (NVN_FLAG("registro") || NVN_FLAG("perf_stats")) log_thread_cpu(now);
     uint64_t mh, mm, eh, em, ch, cm;
     g_mutexes.take_cache_stats(&mh, &mm);
     g_events.take_cache_stats(&eh, &em);
     g_conds.take_cache_stats(&ch, &cm);
     const uint64_t yields = g_yield_calls.exchange(0, std::memory_order_relaxed);
     const uint64_t naps = g_yield_naps.exchange(0, std::memory_order_relaxed);
-    if (first || !NVN_FLAG("registro")) return;
+    if (first || (!NVN_FLAG("registro") && !NVN_FLAG("perf_stats"))) return;
     const auto ull = [](uint64_t v) { return static_cast<unsigned long long>(v); };
     printf("[os] hilos, en 10 s: mutex %llu por la caché del hilo y %llu por el registro (eventos %llu y %llu, variables de "
            "condición %llu y %llu); YieldThread %llu, de ellos %llu con siesta; %u hilos que giran apartados del núcleo "

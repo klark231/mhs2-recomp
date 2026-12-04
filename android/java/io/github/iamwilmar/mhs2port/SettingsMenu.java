@@ -591,6 +591,26 @@ final class SettingsMenu {
     }
 
     private void buildPerformance() {
+        header(tr("Weak phones", "低端手机"));
+        action(tr("Low-end preset", "低配预设"),
+                tr("For phones that stay under 30 fps: 480p with dynamic resolution, low shadows, no depth pre-pass and 4x "
+                        + "texture filtering. Each can be changed back on its own below and in Graphics. Restart the game "
+                        + "for all of it to apply.", "适合帧率低于 30 的手机：480p 加动态分辨率、低阴影、跳过深度预处理、4x 纹理过滤。各项可在下方及图形设置中单独改回。重启游戏后全部生效。"),
+                () -> {
+                    for (String r : new String[] {"resolution_720", "resolution_648", "resolution_576", "resolution_432",
+                            "resolution_360", "resolution_240", "dynres_wide", "sombras_media", "sin_af", "sin_sombras"})
+                        put(r, false);
+                    for (String r : new String[] {"resolution_480", "dynres_standard", "sombras_baja", "sin_prepase", "af_4x"})
+                        put(r, true);
+                    build();
+                });
+        flag(tr("Skip the depth pre-pass", "跳过深度预处理"),
+                tr("The game draws every object's depth once before drawing it in colour, so hidden pixels aren't shaded "
+                        + "twice. Mali and Adreno already reject those themselves, so on a phone this mostly costs time: "
+                        + "about 300-500 draws a frame (several ms of CPU and GPU). On: skipped, and the colour pass tests "
+                        + "depth itself. If something flickers or shows through walls, turn it off. Applies at once.",
+                        "游戏会先绘制所有物体的深度，再绘制颜色，以免被遮挡的像素被着色两次。Mali 与 Adreno 本身已能剔除这些像素，因此在手机上这一步主要是额外开销：每帧约 300-500 次绘制（数毫秒的 CPU 与 GPU）。开启后跳过，由颜色阶段自行进行深度测试。若出现闪烁或穿墙显示请关闭。立即生效。"),
+                "sin_prepase", false);
         header(tr("GPU work", "GPU 负载"));
         flag(tr("Skip empty GPU barriers", "跳过空 GPU 屏障"),
                 tr("Many of the GPU's full stops in a frame come right after another one with nothing in between, and still "
@@ -755,6 +775,11 @@ final class SettingsMenu {
                             : tr("Couldn't write the request.", "无法写入请求。");
                     dialog.dismiss();
                 });
+        flag(tr("Performance stats", "性能统计"),
+                tr("Every 10 seconds, where the port's CPU and GPU time goes (\"perfil\" and \"[os] threads\" lines in the "
+                        + "log), without the rest of the detailed log. Turn it on, play a minute where it's slow, and send "
+                        + "the report.", "每 10 秒将 CPU 与 GPU 耗时分布写入日志（「perfil」与「[os] threads」行），不含其他详细日志。开启后在较慢的位置游玩一分钟再保存报告即可。"),
+                "perf_stats", false);
         flag(tr("Mali subgroup workaround", "Mali 子组兼容"),
                 tr("On GPUs whose subgroups are smaller than the Switch's 32 (Mali: 16), translate shaders without subgroup "
                         + "operations, as the MH Rise port needs. MH Stories 2 doesn't seem to, and it's slower, so off. "
@@ -1663,7 +1688,7 @@ final class SettingsMenu {
         "lsfg_sin_guarda", "sin_sombras", "sombras_media", "sombras_baja", "resolution_240", "resolution_360", "resolution_432", "resolution_480",
         "resolution_576", "resolution_648", "resolution_720", "dynres_standard", "dynres_wide", "sin_precalentado", "sin_pipelines_async", "pipeline_threads_1", "pipeline_threads_2",
         "pipeline_threads_3", "pipeline_threads_6", "async_present", "gpu_unswizzle", "no_shader_record", "no_shader_warmup",
-        "migas", "capture_button", "short_subgroups", "no_robust", "mali_subgroups", "robusto", "aspect_4_3", "aspect_21_9", "aspect_16_10", "aspect_stretch", "hud_stretch", "no_bc_astc", "bc_on_cpu", "sync_astc", "astc_cache_in_data_folder", "barreras_justas", "barrier_bits", "sin_aplazar_graficos", "no_adpf", "low_memory", "memory_saver", "sin_bindless_arrays",
+        "migas", "capture_button", "short_subgroups", "no_robust", "perf_stats", "sin_prepase", "mali_subgroups", "robusto", "aspect_4_3", "aspect_21_9", "aspect_16_10", "aspect_stretch", "hud_stretch", "no_bc_astc", "bc_on_cpu", "sync_astc", "astc_cache_in_data_folder", "barreras_justas", "barrier_bits", "sin_aplazar_graficos", "no_adpf", "low_memory", "memory_saver", "sin_bindless_arrays",
         "sin_afinidad", "video_hw", "registro", "botones_xbox",
         "botones_retro", "sin_fps", TV_MODE, SYSTEM_BARS,
     };
