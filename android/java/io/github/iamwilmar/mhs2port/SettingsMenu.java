@@ -218,15 +218,16 @@ final class SettingsMenu {
                 });
 
         header(tr("Resolution", "分辨率"));
-        note(tr("The game's 3D resolution. In handheld mode it draws the scene at 900x540 inside a 720p picture, which is "
-                + "then scaled to the screen. Higher: sharper, and more work for the GPU. Experimental: if the picture breaks, "
-                + "set it back to 540p and send log.txt.", "游戏的 3D 分辨率。掌机模式以 900×540 绘制场景，放在 720p 画面中，再缩放至屏幕。提高分辨率会让画面更清晰，也会增加 GPU 负载。实验功能：如画面异常，请改回 540p 并发送 log.txt。"));
+        note(tr("The game's 3D resolution. In handheld mode the field and battles are drawn at up to 1280x720, with the "
+                + "game's own dynamic width (it narrows the picture when busy); the title and save menus at 900x540. Lower: "
+                + "blurrier, much less GPU work. Experimental: if the picture breaks, set it back to Game's own and send log.txt.",
+                "游戏的 3D 分辨率。掌机模式下野外与战斗最高以 1280×720 绘制，并由游戏自行动态调整宽度；标题与存档菜单为 900×540。调低更模糊，但 GPU 负载大幅降低。实验功能：如画面异常，请改回“游戏默认”并发送 log.txt。"));
         exclusive(tr("Base resolution", "基础分辨率"),
-                tr("540p is the game's own. Lower: blurrier, much less GPU work, for weak phones. 720p draws the whole scene "
-                        + "at 1280x720, with no scaling inside the game. In docked mode the same steps apply to the game's "
-                        + "docked resolution. Applies at once, or after the next area load.", "游戏默认 540p。调低可减少 GPU 负载；720p 以 1280×720 直接绘制场景。底座模式按其基础分辨率同比例调整。立即生效，或在下次读取区域后生效。"),
-                new String[] {"540p (900x540)", "240p (400x240)", "360p (600x360)", "432p (720x432)", "480p (800x480)",
-                        "576p (960x576)", "648p (1080x648)", "720p (1280x720)"},
+                tr("Game's own: as above. The others fix the scene's height (both sides scale, the game's dynamic width is "
+                        + "off); the menu scenes keep their own share of it. In docked mode the same share of 1080p. Applies "
+                        + "at once.", "游戏默认：如上。其他选项固定场景高度（宽高同比例，关闭游戏自身的动态宽度）；菜单场景按比例调整。底座模式按 1080p 同比例调整。立即生效。"),
+                new String[] {tr("Game's own", "游戏默认"), "240p (427x240)", "360p (640x360)", "432p (768x432)", "480p (853x480)",
+                        "576p (1024x576)", "648p (1152x648)", "720p (1280x720)"},
                 new String[] {null, "resolution_240", "resolution_360", "resolution_432", "resolution_480", "resolution_576",
                         "resolution_648", "resolution_720"});
         flag(tr("Docked mode", "底座模式"),
