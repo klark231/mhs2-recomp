@@ -16738,7 +16738,7 @@ bool Executor::blit(Texture& presented, const VkRect2D& crop, VkImage dst, VkFor
     // Display → Aspect ratio (picture_rect): the rectangle of the screen the picture goes to, black around it
     VkExtent2D out;
     VkOffset2D at;
-    picture_rect(extent, &out, &at);
+    picture_rect(extent, static_cast<float>(viewport.width) / std::max(1u, viewport.height), &out, &at);
     if (out.width != extent.width || out.height != extent.height) {
         const VkClearColorValue black{};
         const VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
@@ -18839,16 +18839,19 @@ void wait_idle() {
     g_executor.wait_idle();
 }
 
-// Display → Aspect ratio (live), like Eden's and the MH Rise port's: the picture in the largest rectangle of that shape
-// that fits the screen, centred, black around it. 16:9 is the game's own; Stretch to screen fills it. With a shape
-// other than 16:9 the game itself renders at it (loader/game_window.cpp, from the next start), unless HUD shape is
-// Stretched: then the 16:9 picture is stretched to it, HUD and all.
-void picture_rect(VkExtent2D screen, VkExtent2D* out, VkOffset2D* at) {
-    float aspect = 16.0f / 9.0f;
-    if (NVN_FLAG("aspect_4_3")) aspect = 4.0f / 3.0f;
-    else if (NVN_FLAG("aspect_16_10")) aspect = 16.0f / 10.0f;
-    else if (NVN_FLAG("aspect_21_9")) aspect = 21.0f / 9.0f;
-    else if (NVN_FLAG("aspect_stretch")) aspect = 0.0f;
+// Display → Aspect ratio (live), like Eden's and the MH Rise port's: the picture in the largest rectangle of its shape
+// that fits the screen, centred, black around it. Never stretched: the rectangle has the shape the game renders at
+// (`content`: 16:9, or the chosen shape when the game started with it, loader/game_window.cpp, so a shape chosen while
+// it runs shows from the next start). Only HUD shape → Stretched stretches the picture, to the chosen shape (Stretch
+// to screen: the whole screen).
+void picture_rect(VkExtent2D screen, float content, VkExtent2D* out, VkOffset2D* at) {
+    float aspect = content > 0.1f ? content : 16.0f / 9.0f;
+    if (NVN_FLAG("hud_stretch")) {
+        if (NVN_FLAG("aspect_4_3")) aspect = 4.0f / 3.0f;
+        else if (NVN_FLAG("aspect_16_10")) aspect = 16.0f / 10.0f;
+        else if (NVN_FLAG("aspect_21_9")) aspect = 21.0f / 9.0f;
+        else if (NVN_FLAG("aspect_stretch")) aspect = 0.0f;
+    }
     *out = screen;
     *at = {};
     if (aspect <= 0.0f || !screen.width || !screen.height) return;

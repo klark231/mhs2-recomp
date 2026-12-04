@@ -247,11 +247,12 @@ final class SettingsMenu {
         header(tr("Screen", "屏幕"));
         exclusive(tr("Aspect ratio", "宽高比"),
                 tr("The shape of the picture on your screen. 16:9 is the game's own, with black bars at the sides on a "
-                        + "long phone. The others make the game render at that shape from its next start, so 21:9 or "
-                        + "Stretch on a long phone shows more of the world at the sides (experimental: if the menus or the "
-                        + "HUD look wrong, set HUD shape to Stretched). The picture's shape changes at once.",
-                        "画面在屏幕上的比例。默认 16:9，长屏两侧留黑。其他选项让游戏从下次启动起按该比例渲染，21:9 或铺满屏幕可看到更宽的视野"
-                                + "（实验性：若菜单或 HUD 显示异常，请将 HUD 形状设为拉伸）。画面比例立即生效。"),
+                        + "long phone. The others make the game render at that shape, so 21:9 or Stretch on a long phone "
+                        + "shows more of the world at the sides, never stretched. The game sets its screen size as it starts: "
+                        + "restart the game after changing this (experimental: if the menus or the HUD look wrong, set HUD "
+                        + "shape to Stretched).",
+                        "画面在屏幕上的比例。默认 16:9，长屏两侧留黑。其他选项让游戏按该比例渲染，21:9 或铺满屏幕可在两侧看到更多场景，不会拉伸。"
+                                + "游戏在启动时确定画面尺寸：更改后请重启游戏（实验性：若菜单或 HUD 显示异常，请将 HUD 形状设为拉伸）。"),
                 new String[] {tr("Default (16:9)", "默认（16:9）"), tr("Force 4:3", "强制 4:3"), tr("Force 21:9", "强制 21:9"),
                         tr("Force 16:10", "强制 16:10"), tr("Stretch to screen", "铺满屏幕")},
                 new String[] {null, "aspect_4_3", "aspect_21_9", "aspect_16_10", "aspect_stretch"});

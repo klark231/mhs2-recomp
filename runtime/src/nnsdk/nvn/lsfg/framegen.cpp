@@ -547,7 +547,7 @@ bool FrameGen::record_blit(Slot& s, const Window& w, uint32_t image) {
     // (Display → Aspect ratio: the same rectangle as the real frames, black around it)
     VkExtent2D rect;
     VkOffset2D at;
-    picture_rect(w.extent, &rect, &at);
+    picture_rect(w.extent, static_cast<float>(out.extent.width) / std::max(1u, out.extent.height), &rect, &at);
     if (rect.width != w.extent.width || rect.height != w.extent.height) {
         const VkClearColorValue black{};
         const VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
