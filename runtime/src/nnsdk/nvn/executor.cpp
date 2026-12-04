@@ -1912,8 +1912,10 @@ private:
     // Display → Aspect ratio, the HUD over the wider world (hud_place, in draw's dynamic state). hud_extra: the screen's
     // width over 1280 (0: 16:9). hud_shader: the interface's vertex shader.
     int hud_extra();
-    static bool hud_shader(uint64_t print);
-    void hud_place(const cmd::Draw& in, int extra, VkViewport& viewport, VkRect2D& scissor);
+    static int hud_shader(uint64_t print);
+    bool hud_span(const cmd::Draw& in, const float* m, float& x0, float& x1);
+    void hud_place(const cmd::Draw& in, int kind, int extra, VkViewport& viewport, VkRect2D& scissor);
+    uint64_t hud_menu_frame_ = 0;  // the last frame a screen-wide interface element was drawn (a menu is up)
     std::unordered_set<uint64_t> hud_logged_;
     uint64_t hud_frame_ = ~uint64_t{0};  // the last frame an interface draw went through hud_place
     // BC textures on a GPU without BC (Mali, PowerVR…; from the MH Rise port): unpacked on the CPU as they're uploaded
@@ -7875,41 +7877,71 @@ int Executor::hud_extra() {
     return width > 1280 && !NVN_FLAG("no_hud_place") ? width - 1280 : 0;
 }
 
-// The interface's vertex shader in 1.5.2 (its draws into the scene-sized target, the [census] / traces of 2026-12-04:
-// position in stream 0, the element's matrix in ubo0, 2/width and -2/720 in ubo1)
-bool Executor::hud_shader(uint64_t print) { return print == 0xbc3ea21f8f0f21ecull; }
+// The interface's vertex shaders in 1.5.2 (their draws into the scene-sized target, the traces of 2026-12-04/05):
+// bc3ea21f8f0f21ec and a5d0376e7f61dab6 take an element's matrix in ubo0 (scale at [0], translation at [12]) on
+// positions in stream 0; f4e840612bb446d1 (bars, frames, the dark row backdrops of the menus) takes positions already
+// in layout pixels. 0: not the interface, 1: with a matrix, 2: in pixels.
+int Executor::hud_shader(uint64_t print) {
+    if (print == 0xbc3ea21f8f0f21ecull || print == 0xa5d0376e7f61dab6ull) return 1;
+    if (print == 0xf4e840612bb446d1ull) return 2;
+    return 0;
+}
 
-void Executor::hud_place(const cmd::Draw& in, int extra, VkViewport& viewport, VkRect2D& scissor) {
-    const bool stretch = NVN_FLAG("hud_stretch");
-    float shift = 0, scale = 1;
-    if (stretch) {
-        scale = static_cast<float>(1280 + extra) / 1280.0f;
-    } else {
-        // The element's span in layout pixels: its matrix (ubo0: x scale at [0], translation at [12]) on the x of its
-        // vertices when they're a plain quad (4 vertices, no indices, float3 positions at offset 0 of stream 0); else
-        // just its origin
-        const BufferRange& u = st_.bindings[static_cast<int>(Stage::Vertex)].uniforms[0];
-        if (!u.address || u.size < 64) return;
-        const float* m = reinterpret_cast<const float*>(u.address);
-        float x0 = m[12], x1 = m[12];
-        const BufferRange& vb = st_.vertex_buffers[0];
-        const uint32_t stride = st_.streams.empty() ? 0 : st_.streams[0].stride;
-        if (in.index_type < 0 && !in.indirect && in.count > 0 && in.count <= 6 && vb.address && stride >= 12 &&
-            !st_.attribs.empty() && st_.attribs[0].format == 0x22 && st_.attribs[0].offset == 0 &&
-            (static_cast<uint64_t>(in.first) + in.count) * stride <= vb.size) {
-            x0 = 1e9f, x1 = -1e9f;
-            for (int v = 0; v < in.count; v++) {
-                const float* p = reinterpret_cast<const float*>(vb.address + (static_cast<uint64_t>(in.first) + v) * stride);
-                const float x = m[0] * p[0] + m[4] * p[1] + m[12];
-                x0 = std::min(x0, x), x1 = std::max(x1, x);
-            }
-        }
-        if (x1 - x0 >= 1280.0f * 0.75f) {
-            scale = static_cast<float>(1280 + extra) / 1280.0f;  // as wide as the screen: across it
+// The element's span in layout pixels (1280 wide), from its vertices (up to 64 of them, through its indices if it has
+// any) and its matrix; false if they can't be read (then its origin is all there is)
+bool Executor::hud_span(const cmd::Draw& in, const float* m, float& x0, float& x1) {
+    const BufferRange& vb = st_.vertex_buffers[0];
+    const uint32_t stride = st_.streams.empty() ? 0 : st_.streams[0].stride;
+    if (in.indirect || in.count <= 0 || in.count > 64 || !vb.address || stride < 12 || st_.attribs.empty() ||
+        st_.attribs[0].format != 0x22 || st_.attribs[0].offset != 0 || st_.attribs[0].stream != 0)
+        return false;
+    x0 = 1e9f, x1 = -1e9f;
+    for (int k = 0; k < in.count; k++) {
+        uint64_t v;
+        if (in.index_type < 0) {
+            v = static_cast<uint64_t>(in.first) + k;
         } else {
-            const float centre = (x0 + x1) * 0.5f;
-            shift = centre < 1280.0f / 3 ? 0.0f : centre > 1280.0f * 2 / 3 ? static_cast<float>(extra) : extra * 0.5f;
+            if (!in.index_address) return false;
+            v = in.index_type == 0   ? reinterpret_cast<const uint8_t*>(in.index_address)[k]
+                : in.index_type == 1 ? reinterpret_cast<const uint16_t*>(in.index_address)[k]
+                                     : reinterpret_cast<const uint32_t*>(in.index_address)[k];
+            const uint64_t restart = in.index_type == 0 ? 0xFF : in.index_type == 1 ? 0xFFFF : 0xFFFFFFFFull;
+            if (v == restart) continue;
+            v += static_cast<uint64_t>(std::max(in.base_vertex, 0));
         }
+        if ((v + 1) * stride > vb.size) return false;
+        const float* p = reinterpret_cast<const float*>(vb.address + v * stride);
+        const float x = m ? m[0] * p[0] + m[4] * p[1] + m[12] : p[0];
+        if (!(x > -1e6f && x < 1e6f)) return false;
+        x0 = std::min(x0, x), x1 = std::max(x1, x);
+    }
+    return x1 >= x0;
+}
+
+void Executor::hud_place(const cmd::Draw& in, int kind, int extra, VkViewport& viewport, VkRect2D& scissor) {
+    const float full = static_cast<float>(1280 + extra) / 1280.0f;
+    float shift = 0, scale = 1;
+    // Where it is (layout pixels): its vertices on its matrix, else its matrix's origin
+    const float* m = nullptr;
+    if (kind == 1) {
+        const BufferRange& u = st_.bindings[static_cast<int>(Stage::Vertex)].uniforms[0];
+        if (u.address && u.size >= 64) m = reinterpret_cast<const float*>(u.address);
+    }
+    float x0 = 0, x1 = 0;
+    bool known = hud_span(in, m, x0, x1);
+    if (!known && m) x0 = x1 = m[12], known = true;
+    // A screen-wide element (a menu's backdrop, a fade): stretched across, and while one is up (this frame or the
+    // last) the screen is a menu, whose parts stay together as a centred 16:9 block instead of going to the edges
+    const bool wide = known && x1 - x0 >= 1280.0f * 0.95f;
+    if (wide) hud_menu_frame_ = frame_;
+    const bool menu = hud_menu_frame_ + 1 >= frame_;
+    if (NVN_FLAG("hud_stretch") || wide) {
+        scale = full;
+    } else if (menu || !known) {
+        shift = extra * 0.5f;
+    } else {
+        const float centre = (x0 + x1) * 0.5f;
+        shift = centre < 1280.0f / 3 ? 0.0f : centre > 1280.0f * 2 / 3 ? static_cast<float>(extra) : extra * 0.5f;
     }
     if (scale != 1.0f) {
         viewport.x *= scale, viewport.width *= scale;
@@ -14828,15 +14860,15 @@ void Executor::draw(const cmd::Draw& in) {
     ds.viewport.height = -ds.viewport.height;
     ds.scissor = st_.scissor_set ? st_.scissor : VkRect2D{{0, 0}, rp_extent_};
     // The HUD over the wider world (hud_place): MH Stories 2 draws its interface with one vertex shader, laid out for
-    // 1280 pixels, into the scene-sized target before it's copied to the window; each element's own matrix (vertex ubo0)
-    // says where it is. Original (like the MH Rise port): an element on the left third stays, one on the right third
-    // moves to the right edge, one in the middle to the middle, and one as wide as the screen (a backdrop, a fade) is
-    // stretched across it. Stretched (hud_stretch): every element stretched to the width.
+    // 1280 pixels, into the scene-sized target before it's copied to the window; each element's vertices and matrix
+    // say where it is. Original (like the MH Rise port): in the field an element on the left third stays, one on the
+    // right third moves to the right edge, one in the middle to the middle; a menu (a screen-wide backdrop is up) stays
+    // together, centred; screen-wide elements are stretched across. Stretched (hud_stretch): every element stretched.
     if (const int extra = hud_extra(); extra > 0 && st_.rt.count > 0 && st_.rt.colors[0] &&
                                        st_.rt.colors[0]->desc.width == 1280 + extra && st_.rt.colors[0]->desc.height == 720) {
         const ProgramStage* vsp = st_.stages[static_cast<int>(Stage::Vertex)];
-        if (vsp && hud_shader(vsp->print)) {
-            hud_place(in, extra, ds.viewport, ds.scissor);
+        if (const int kind = vsp ? hud_shader(vsp->print) : 0) {
+            hud_place(in, kind, extra, ds.viewport, ds.scissor);
             hud_frame_ = frame_;
         } else if (vsp && hud_frame_ == frame_ && hud_logged_.size() < 24 && hud_logged_.insert(vsp->print).second) {
             // (another vertex shader drawing among the interface's: left where it is; logged to see what it is)
