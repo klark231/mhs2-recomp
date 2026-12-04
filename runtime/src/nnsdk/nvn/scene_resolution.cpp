@@ -1,23 +1,24 @@
-// MH Stories 2: the 3D scene's resolution (Settings → Display → Resolution). Experimental.
+// MH Stories 2: the 3D scene's resolution (Settings → Display → Resolution).
 //
-// The game draws its scene into part of its full-size targets: 900x540 of 1280x720 in handheld mode (1350x810 of
-// 1920x1080 docked), 0.703125 of the width and 0.75 of the height. Searching its writable data for those factors (the
-// [res probe] round of 2026-12-04) found one table: 17 floats of 0.703125, 8 bytes apart, at main+0x24082a8 (version
-// 1.5.2). The float after each is read here too: if all 17 are the same height factor, the table is 17 (width, height)
-// pairs, likely one per quality step of the game's own dynamic resolution, all set to the same value.
+// The game has its own dynamic resolution, built into its renderer (version 1.5.2, main):
+//  - 17 quality levels. A level's size is the target's full size times a (width, height) factor pair from a table:
+//    main+0x24082a8 for the scene (17 x {0.703125, 0.75}: 900x540 of 1280x720 handheld, 1350x810 of 1920x1080 docked),
+//    main+0x2408330 for its half-size targets. Every level holds the same pair, so in practice it never changes.
+//    (The sizes are worked out at main+0x138ce50, which reads the table each time; main+0xabcb30 picks it.)
+//  - The renderer (the object at *(main+0x2521bb0)) remakes its scaled targets at main+0x138d3c0 when its level changes
+//    or when the byte at +0x10a341d is set (checked each frame at main+0x1386738, while the scaling at +0x10a3418 is on).
+// So writing the table alone does nothing until the targets are remade: that's what the byte is for. After each change
+// of the factors, the table gets the new pair in every level and the byte asks the game to remake its targets, on its
+// own thread, the same way its level changes do. Code words at those addresses are checked first: another version of
+// the game gets nothing written.
 //
-// What this does, once per presented frame: every pair gets the factors of the chosen base resolution, times the
-// dynamic resolution step. Nothing is written while the settings are the game's own (540p, dynamic resolution off), and
-// the game's values go back when they return to it. The game may read the table only when it makes its targets (an area
-// load) or every frame: log.txt tells ("scene viewport now WxH", res_probe.h).
-//
-// Base resolution: <datos>/resolution_240 .. resolution_648 (the scene's height, same 5:3 shape as the game's: 400x240 ..
-// 1080x648 in handheld), resolution_720 (the whole 1280x720 target: no scaling inside the game). Docked mode keeps the
-// same factors, so the same steps of its larger targets.
+// Base resolution: <datos>/resolution_240 .. resolution_648 (the scene's height, the game's own 5:3 shape: 400x240 ..
+// 1080x648 in handheld), resolution_720 (the whole 1280x720 target). Docked mode keeps the same factors, so the same
+// steps of its larger targets.
 // Dynamic resolution: dynres_standard (down to 73 % of the base), dynres_wide (down to 50 %); without them, off. The
 // regulator is MH Rise's (window.cpp, dynamic_resolution): down a step when the last 8 frames average over 91 % of the
-// frame time or two pass it (at least half a second after the last change, and only if the CPU side fits: lowering the
-// resolution doesn't help a CPU-bound frame); up after 3 s if the worst of those 90 frames, scaled by the pixels of the
+// frame time or two pass it (at least 15 frames after the last change, and only if the CPU side fits: lowering the
+// resolution doesn't help a CPU-bound frame); up after 90 frames if the worst of them, scaled by the pixels of the
 // step above, fits in 78 %.
 
 #include <algorithm>
@@ -40,6 +41,13 @@ namespace {
 constexpr size_t kTable = 0x24082a8;  // 17 x {float width factor, float ?}, 8 bytes apart
 constexpr int kEntries = 17;
 constexpr float kGameWidth = 0.703125f;  // 900 / 1280, 1350 / 1920
+constexpr size_t kRendererPtr = 0x2521bb0;   // the renderer object's pointer
+constexpr size_t kScalingOn = 0x10a3418;     // (renderer) its scaled targets are in use
+constexpr size_t kRemake = 0x10a341d;        // (renderer) remake the scaled targets next frame
+constexpr size_t kLevel = 0x10a342c;         // (renderer) current level
+// Code that must be there: the check of kRemake (main+0x1386738) and the table read (main+0x138cebc)
+constexpr struct { size_t at; uint32_t word; } kCode[] = {
+    {0x1386738, 0x528683a8}, {0x138673c, 0x72a02148}, {0x1386740, 0x38686a68}, {0x138cebc, 0xf86b788a}, {0x138ced8, 0x8b0b0d49}};
 
 constexpr float kStandard[] = {1.0f, 0.93334f, 0.86667f, 0.80001f, 0.73334f};
 constexpr float kWide[] = {1.0f, 0.9375f, 0.875f, 0.8125f, 0.75f, 0.6875f, 0.625f, 0.5625f, 0.5f};
@@ -54,6 +62,8 @@ struct SceneResolution {
     int count = 0, next = 0;
     uint64_t serial = 0;
     int logged = 0;
+    bool remake = false;  // a remake is still to be asked for (no renderer yet)
+    int remakes = 0;
 };
 SceneResolution g_scene;
 
@@ -70,6 +80,14 @@ bool check(SceneResolution& s) {
     if (!t) {
         NVN_LOG("scene resolution: main too small for the table: off\n");
         return false;
+    }
+    for (const auto& c : kCode) {
+        uint32_t word;
+        memcpy(&word, nnsdk::host().main_base + c.at, 4);
+        if (word != c.word) {
+            NVN_LOG("scene resolution: main+0x%zx is %08x, not %08x: not version 1.5.2: off\n", c.at, word, c.word);
+            return false;
+        }
     }
     bool widths = true, same_second = true;
     for (int i = 0; i < kEntries; i++) {
@@ -107,6 +125,38 @@ void base_factors(const SceneResolution& s, float& w, float& h) {
     if (height == 540) return;
     const float f = height / 540.0f;
     w = std::min(1.0f, s.game_w * f), h = std::min(1.0f, s.game_h * f);
+}
+
+uint8_t* renderer() {
+    uintptr_t p;
+    memcpy(&p, nnsdk::host().main_base + kRendererPtr, sizeof p);
+    return reinterpret_cast<uint8_t*>(p);
+}
+
+// Asks the game to remake its scaled targets (with the table as it is now). Before the renderer exists there's nothing
+// to remake: it makes them from the table in the first place.
+void ask_remake(SceneResolution& s) {
+    uint8_t* r = renderer();
+    if (!r) {
+        s.remake = true;
+        return;
+    }
+    volatile uint8_t* on = r + kScalingOn;
+    volatile uint8_t* remake = r + kRemake;
+    if (*on > 1) {  // (a bool: anything else means this isn't the object it should be)
+        static bool told = false;
+        if (!told) {
+            NVN_LOG("scene resolution: renderer+0x%zx is %u, not a bool: no remake\n", kScalingOn, static_cast<unsigned>(*on));
+            told = true;
+        }
+        s.remake = false;
+        return;
+    }
+    *remake = 1;
+    s.remake = false;
+    if (s.remakes++ < 40)
+        NVN_LOG("scene resolution: remaking the scaled targets (scaling %s, level %u)\n", *on ? "on" : "off (the game's own: full size)",
+                static_cast<unsigned>(*reinterpret_cast<volatile uint32_t*>(r + kLevel)));
 }
 
 }  // namespace
@@ -160,6 +210,7 @@ void scene_resolution(int64_t period_ns) {
     const float rate = (wide || standard) ? rates[s.level] : 1.0f;
     w *= rate, h *= rate;
     const bool games_own = w == s.game_w && h == s.game_h;
+    if (s.remake) ask_remake(s);
     if (games_own && !s.written) return;  // (nothing of ours there: leave the game's table alone)
     if (w == s.last_w && h == s.last_h && s.written) {
         // Still ours? If the game rewrote it, that's news (it keeps the table up to date itself).
@@ -176,6 +227,7 @@ void scene_resolution(int64_t period_ns) {
     }
     s.written = !games_own;
     s.last_w = w, s.last_h = h;
+    ask_remake(s);
     static int changes = 0;
     if (changes++ < 60)
         NVN_LOG("scene resolution: factors %.4f x %.4f (handheld scene ~%dx%d, docked ~%dx%d)%s\n", w, h,
