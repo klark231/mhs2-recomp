@@ -13,6 +13,7 @@
 #include "nnsdk/nvn/commands.h"
 #include "nnsdk/nvn/flags.h"
 #include "nnsdk/nvn/nvn.h"
+#include "nnsdk/nvn/res_probe.h"
 
 using namespace nvn;
 
@@ -535,16 +536,26 @@ void nvnCommandBufferClearDepthStencil(void* cmd, float depth, nvn::Boolean dept
 // --- Viewport, scissor, profundidad, stencil ---
 
 void nvnCommandBufferSetViewport(void* cmd, int x, int y, int w, int h) {
+    if (nvn::res_probe::scene_size(w, h)) nvn::res_probe::hit("SetViewport", w, h);
     record(cmd, cmd::Viewport{0, float(x), float(y), float(w), float(h)});
 }
 void nvnCommandBufferSetViewports(void* cmd, int first, int count, const float* rects) {
-    for (int k = 0; k < count; k++)
+    for (int k = 0; k < count; k++) {
+        if (nvn::res_probe::scene_size(int(rects[4 * k + 2]), int(rects[4 * k + 3])))
+            nvn::res_probe::hit("SetViewports", int(rects[4 * k + 2]), int(rects[4 * k + 3]));
         record(cmd, cmd::Viewport{first + k, rects[4 * k], rects[4 * k + 1], rects[4 * k + 2], rects[4 * k + 3]});
+    }
 }
-void nvnCommandBufferSetScissor(void* cmd, int x, int y, int w, int h) { record(cmd, cmd::Scissor{0, x, y, w, h}); }
+void nvnCommandBufferSetScissor(void* cmd, int x, int y, int w, int h) {
+    if (nvn::res_probe::scene_size(w, h)) nvn::res_probe::hit("SetScissor", w, h);
+    record(cmd, cmd::Scissor{0, x, y, w, h});
+}
 void nvnCommandBufferSetScissors(void* cmd, int first, int count, const int* rects) {
-    for (int k = 0; k < count; k++)
+    for (int k = 0; k < count; k++) {
+        if (nvn::res_probe::scene_size(rects[4 * k + 2], rects[4 * k + 3]))
+            nvn::res_probe::hit("SetScissors", rects[4 * k + 2], rects[4 * k + 3]);
         record(cmd, cmd::Scissor{first + k, rects[4 * k], rects[4 * k + 1], rects[4 * k + 2], rects[4 * k + 3]});
+    }
 }
 void nvnCommandBufferSetDepthRange(void* cmd, float n, float f) { record(cmd, cmd::DepthRange{n, f}); }
 // Un viewport: solo cuenta el 0 (como SetViewports).

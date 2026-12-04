@@ -14,6 +14,7 @@
 #include "nnsdk/nvn/formats.h"
 #include "nnsdk/nvn/nvn.h"
 #include "nnsdk/nvn/objects.h"
+#include "nnsdk/nvn/res_probe.h"
 
 using nvn::SamplerDesc;
 using nvn::TextureDesc;
@@ -527,7 +528,10 @@ void nvnTextureBuilderSetWidth(TextureDesc* b, int w) { b->width = w; }
 void nvnTextureBuilderSetHeight(TextureDesc* b, int h) { b->height = h; }
 void nvnTextureBuilderSetDepth(TextureDesc* b, int d) { b->depth = d; }
 void nvnTextureBuilderSetSize1D(TextureDesc* b, int w) { b->width = w, b->height = b->depth = 1; }
-void nvnTextureBuilderSetSize2D(TextureDesc* b, int w, int h) { b->width = w, b->height = h, b->depth = 1; }
+void nvnTextureBuilderSetSize2D(TextureDesc* b, int w, int h) {
+    b->width = w, b->height = h, b->depth = 1;
+    if (nvn::res_probe::scene_size(w, h)) nvn::res_probe::hit("SetSize2D", w, h);
+}
 void nvnTextureBuilderSetSize3D(TextureDesc* b, int w, int h, int d) { b->width = w, b->height = h, b->depth = d; }
 void nvnTextureBuilderSetStorage(TextureDesc* b, void* pool, int64_t offset) {
     b->pool = pool;
@@ -653,6 +657,7 @@ nvn::Boolean nvnTextureInitialize(void* texture, const TextureDesc* b) {
         memcpy(texture, tag, sizeof tag);
     }
     t.desc = *b;
+    if (nvn::res_probe::scene_size(b->width, b->height)) nvn::res_probe::hit("TextureInitialize", b->width, b->height);
     if (!nvn::format_info(b->format) || !nvn::format_info(b->format)->bytes)
         NVN_LOG("textura con formato 0x%x sin mapear: %dx%dx%d target %d niveles %d flags 0x%x\n", b->format, b->width,
                 b->height, b->depth, b->target, b->levels, b->flags);
