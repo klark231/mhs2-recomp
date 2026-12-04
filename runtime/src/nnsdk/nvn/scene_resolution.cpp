@@ -21,9 +21,10 @@
 // settings (no resolution file, dynamic resolution off) the tables get the game's values back and the mask its own bits.
 // Code words at those addresses are checked first: another version of the game gets nothing written.
 //
-// Base resolution: <datos>/resolution_240 .. resolution_720: the field's height out of the target's 720 lines (docked:
-// the same share of 1080), both sides; the menu scene the same share of its own 540. Without one, the game's own (the
-// field at full size with its own dynamic width, the menu at 540).
+// Base resolution: <datos>/resolution_240 .. resolution_720: the field at 448x240, 640x368, 768x432, 832x480, 1024x576,
+// 1152x656 or 1280x720 of its 1280x720 targets (docked: the same share of 1920x1080), sizes the game's chains of smaller
+// targets halve exactly (snap, below); the menu scene the same lines in its own 5:3 shape. Without one, the game's own
+// (the field at full size with its own dynamic width, the menu at 900x540).
 // Dynamic resolution: dynres_standard (down to 73 %), dynres_wide (down to 50 %); off without them. While ours is on,
 // the game's own level makes no difference (every level holds the same pair). The regulator is MH Rise's (window.cpp,
 // dynamic_resolution): down a step when the last 8 frames average over 91 % of the frame time or two pass it (at least 15
@@ -57,15 +58,37 @@ constexpr size_t kMask = 0x10a3644;         // (renderer) bit 0: width factors c
 
 struct Table {
     size_t at, guard;
-    float reference;  // the height (in lines of a 720-line target) its level 0 stands for: 720 field, 540 menu
+    int main;  // the table its sizes follow (kTables index): its own pairs are its level 0 times main's ratio
+    bool menu;
     const char* name;
 };
 constexpr Table kTables[] = {
-    {0x2521cd0, 0x2521c38, 720, "field"},
-    {0x2521c48, 0x2521c30, 720, "field (other targets)"},
-    {0x24082a8, 0x2408188, 540, "menu scene"},
-    {0x2408330, 0x2408190, 540, "menu scene (half size)"},
+    {0x2521cd0, 0x2521c38, 0, false, "field"},
+    {0x2521c48, 0x2521c30, 0, false, "field (other targets)"},
+    {0x24082a8, 0x2408188, 2, true, "menu scene"},
+    {0x2408330, 0x2408190, 2, true, "menu scene (half size)"},
 };
+
+// Sizes that the game's chains of smaller targets halve exactly, as its own do. Its blur and glow passes (down to 1/32 of
+// the scene: 426x240 -> 213x120 -> 106x60 -> 53x30 -> 26x15 -> 13x7) work out their texel offsets from the unrounded
+// size: with 426.67 wide and 7.5 high they read past the edges of the small targets, and those clamped edges came up as
+// streaks on the right and at the bottom. The game's own sizes have widths in steps of 64 (1280, 1216, 1152 ..) and
+// heights in steps of 16 (720): so do these. The factors sit a quarter pixel above the size (the game truncates).
+int snap(float v, int step) { return std::max(step, static_cast<int>(std::lround(v / step)) * step); }
+struct Pixels {
+    int w, h;
+};
+Pixels base_pixels(int height) {  // the chosen base resolution's scene, out of 1280x720
+    switch (height) {
+        case 240: return {448, 240};
+        case 360: return {640, 368};
+        case 432: return {768, 432};
+        case 480: return {832, 480};
+        case 576: return {1024, 576};
+        case 648: return {1152, 656};
+        default: return {1280, 720};
+    }
+}
 constexpr int kTableCount = static_cast<int>(std::size(kTables));
 
 // Code that must be there: the check of kRemake (main+0x1386738), the table reads (main+0x138cebc, 0x138ced8), the
@@ -268,9 +291,22 @@ void scene_resolution(int64_t period_ns) {
             NVN_LOG("scene resolution: %s: the game's own values again\n", t.name);
             continue;
         }
-        // Level 0 of the game's table times the share of its reference height, times our step (at most the full target)
-        const float share = (height ? height / t.reference : 1.0f) * rate;
-        const float w = std::min(1.0f, ts.game[0] * share), h = std::min(1.0f, ts.game[1] * share);
+        // The scene's size out of 1280x720 (the menu's: its own share of it), snapped; this table's level 0 over its main
+        // table's level 0 carries it to this table's targets (the menu's half-size table is for 1920x1080 ones).
+        const Pixels base = base_pixels(height);
+        float px = base.w * rate, py = base.h * rate;
+        const TableState& main_state = s.tables[t.main];
+        if (!main_state.saved) continue;  // (its main table isn't made yet)
+        if (t.menu) {  // the same lines (the game's 540 for its own), in the menu scene's own shape (900x540: 5:3)
+            const float game_w = main_state.game[0] * 1280, game_h = main_state.game[1] * 720;
+            py = (height ? base.h : game_h) * rate;
+            px = game_h > 0 ? py * game_w / game_h : px;
+        }
+        const int w_px = std::min(1280, snap(px, 64)), h_px = std::min(720, snap(py, 16));
+        const float ratio_w = main_state.game[0] > 0 ? ts.game[0] / main_state.game[0] : 1.0f;
+        const float ratio_h = main_state.game[1] > 0 ? ts.game[1] / main_state.game[1] : 1.0f;
+        const float w = std::min(1.0f, (w_px + 0.25f) / 1280.0f * ratio_w);
+        const float h = std::min(1.0f, (h_px + 0.25f) / 720.0f * ratio_h);
         bool same = ts.ours && ts.w == w && ts.h == h;
         if (same)
             for (int i = 0; i < kEntries && same; i++) same = v[2 * i] == w && v[2 * i + 1] == h;
@@ -287,9 +323,7 @@ void scene_resolution(int64_t period_ns) {
         changed = true;
         static int changes = 0;
         if (changes++ < 80)
-            NVN_LOG("scene resolution: %s: %.4f x %.4f (handheld ~%dx%d, docked ~%dx%d)\n", t.name, w, h,
-                    static_cast<int>(std::lround(1280 * w)), static_cast<int>(std::lround(720 * h)),
-                    static_cast<int>(std::lround(1920 * w)), static_cast<int>(std::lround(1080 * h)));
+            NVN_LOG("scene resolution: %s: %.5f x %.5f (%dx%d of its main table's 1280x720)\n", t.name, w, h, w_px, h_px);
     }
     changed |= set_mask(s, !games_own);
     if (changed) ask_remake(s);

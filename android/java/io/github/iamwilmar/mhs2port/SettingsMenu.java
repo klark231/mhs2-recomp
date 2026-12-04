@@ -226,8 +226,8 @@ final class SettingsMenu {
                 tr("Game's own: as above. The others fix the scene's height (both sides scale, the game's dynamic width is "
                         + "off); the menu scenes keep their own share of it. In docked mode the same share of 1080p. Applies "
                         + "at once.", "游戏默认：如上。其他选项固定场景高度（宽高同比例，关闭游戏自身的动态宽度）；菜单场景按比例调整。底座模式按 1080p 同比例调整。立即生效。"),
-                new String[] {tr("Game's own", "游戏默认"), "240p (427x240)", "360p (640x360)", "432p (768x432)", "480p (853x480)",
-                        "576p (1024x576)", "648p (1152x648)", "720p (1280x720)"},
+                new String[] {tr("Game's own", "游戏默认"), "240p (448x240)", "360p (640x368)", "432p (768x432)", "480p (832x480)",
+                        "576p (1024x576)", "648p (1152x656)", "720p (1280x720)"},
                 new String[] {null, "resolution_240", "resolution_360", "resolution_432", "resolution_480", "resolution_576",
                         "resolution_648", "resolution_720"});
         flag(tr("Docked mode", "底座模式"),
