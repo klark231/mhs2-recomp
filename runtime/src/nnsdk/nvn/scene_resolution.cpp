@@ -238,10 +238,36 @@ bool set_mask(SceneResolution& s, bool ours) {
 }  // namespace
 
 // From the presenting thread, once a frame. period_ns: the frame's time budget.
+// Probe for Display → Aspect ratio (loader/game_window.cpp): the renderer's screen sizes as the game runs, logged when
+// they change. +0x109fb68 / +0x109fb70: the docked and handheld sizes the renderer starts with (main+0x1382dac), +0x109fb78
+// the mode; +0xe8 / +0xf0 / +0x1070648: copies of the current one; +0x10988b0: one more, from main+0x1381e10.
+void screen_probe() {
+    static int seen = 0;
+    if (seen >= 24) return;
+    const uint8_t* r = renderer();
+    if (!r) return;
+    static int32_t last[16] = {};
+    const size_t at[] = {0xe8, 0xec, 0xf0, 0xf4, 0x109fb68, 0x109fb6c, 0x109fb70, 0x109fb74, 0x109fb78, 0x1070648, 0x107064c,
+                         0x10988b0, 0x10988b4};
+    int32_t now[16] = {};
+    bool changed = false;
+    for (size_t k = 0; k < std::size(at); k++) {
+        memcpy(&now[k], r + at[k], 4);
+        changed |= now[k] != last[k];
+    }
+    if (!changed) return;
+    memcpy(last, now, sizeof last);
+    seen++;
+    NVN_LOG("[screen probe] renderer +0xe8 %dx%d +0xf0 %dx%d | table docked %dx%d handheld %dx%d mode %d | +0x1070648 %dx%d "
+            "+0x10988b0 %dx%d\n", now[0], now[1], now[2], now[3], now[4], now[5], now[6], now[7], now[8], now[9], now[10],
+            now[11], now[12]);
+}
+
 void scene_resolution(int64_t period_ns) {
     SceneResolution& s = g_scene;
     res_probe::census_tick();
     if (!check(s)) return;
+    if (getenv("NIER_ANCHO_JUEGO") || NVN_FLAG("registro")) screen_probe();
     const bool wide = NVN_FLAG("dynres_wide"), standard = !wide && NVN_FLAG("dynres_standard");
     const float* rates = wide ? kWide : kStandard;
     const int levels = wide ? static_cast<int>(std::size(kWide)) : static_cast<int>(std::size(kStandard));
