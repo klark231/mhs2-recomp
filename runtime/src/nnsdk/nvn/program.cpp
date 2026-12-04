@@ -412,11 +412,39 @@ bool translate_stage(nvn::ProgramStage& out, uint64_t previous_stores = ~0ull, i
         options.subgroup_size = c->subgroup.subgroupSize;
         options.subgroup_stages = c->subgroup.supportedStages;
         options.subgroup_operations = c->subgroup.supportedOperations;
+        // Subgroups smaller than the Switch's warp of 32 (Mali Valhall/5th gen: 16; from MH Rise's port): Eden only
+        // knows equal or bigger ones, and a vote or ballot of the game's would see half a warp. On ARM's driver in MH
+        // Rise that lit scenes by their glowing parts only (the light lists came out empty): what MH Stories 2 shows on
+        // MediaTek phones. There, no subgroup operations in shaders: Eden emulates the votes as if each invocation were
+        // its own warp. Quad operations are the exception (a quad is 4 invocations on any GPU): the game's own
+        // derivatives still work (tools/patches/eden_quad_butterfly.py). PanVK (Mesa) handles 16 fine, so it keeps
+        // them. <data>/short_subgroups at translation: the device's, as before; <data>/no_quad_derivatives: no quads
+        // either. A new set of translations (the options are in the cache key).
+        static const bool panvk = [c] {
+            VkPhysicalDeviceDriverProperties driver{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
+            VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+            p2.pNext = &driver;
+            if (vkGetPhysicalDeviceProperties2) vkGetPhysicalDeviceProperties2(c->gpu, &p2);
+            return driver.driverID == VK_DRIVER_ID_MESA_PANVK;
+        }();
+        if (options.subgroup_size < 32 && !panvk && !NVN_FLAG("short_subgroups")) {
+            static bool logged = false;
+            if (!logged) {
+                logged = true;
+                NVN_LOG("subgroups of %u (under the warp of 32): no subgroup operations in shaders%s\n",
+                        options.subgroup_size, NVN_FLAG("no_quad_derivatives") ? "" : " but quad swaps");
+            }
+            constexpr uint32_t kBasic = 0x1, kQuad = 0x80;
+            options.subgroup_operations &= NVN_FLAG("no_quad_derivatives") ? 0u : (kBasic | kQuad);
+        }
         // Como Eden con el driver propietario de Qualcomm (vendorID 0x5143): shuffle con índice dinámico emulado.
         // <datos>/sin_shuffle_qualcomm al traducir (al arrancar): el OpGroupNonUniformShuffle de siempre.
         options.broken_subgroup_shuffle = c->props.vendorID == 0x5143 && !NVN_FLAG("sin_shuffle_qualcomm");
         // <datos>/sin_return_qualcomm al traducir (al arrancar): el OpUnreachable de siempre.
-        options.broken_unreachable = c->props.vendorID == 0x5143 && !NVN_FLAG("sin_return_qualcomm");
+        // En las Mali (vendorID 0x13B5: el driver de ARM y PanVK) también, como en MH Rise: nunca se ejecuta, y sus
+        // compiladores son los que menos se han probado. <datos>/no_return_mali: el OpUnreachable de siempre en ellas.
+        options.broken_unreachable = (c->props.vendorID == 0x5143 && !NVN_FLAG("sin_return_qualcomm")) ||
+                                     (c->props.vendorID == 0x13B5 && !NVN_FLAG("no_return_mali"));
         // <datos>/sin_no_uniforme al traducir: sin la decoración NonUniform (si el driver se lleva mal con ella).
         options.nonuniform_indexing = c->nonuniform_sampled && !NVN_FLAG("sin_no_uniforme");
     }

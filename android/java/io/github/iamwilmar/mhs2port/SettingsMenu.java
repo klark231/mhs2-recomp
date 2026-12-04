@@ -689,6 +689,18 @@ final class SettingsMenu {
                             : tr("Couldn't write the request.", "无法写入请求。");
                     dialog.dismiss();
                 });
+        flag(tr("Short subgroups (Mali)", "短子组（Mali）"),
+                tr("On GPUs whose subgroups are smaller than the Switch's 32 (Mali on MediaTek and Exynos: 16), shaders "
+                        + "are translated without subgroup operations, which there made scenes dark, lit only by their "
+                        + "glowing parts. On: the device's subgroups as before, to compare. Shaders are translated again; "
+                        + "takes effect on the next start.", "在子组小于 Switch 的 32 的 GPU 上（联发科与 Exynos 的 Mali 为 16），着色器翻译时不使用子组操作，否则场景会变暗，只剩发光部分。开启后恢复使用设备子组，便于对比。着色器会重新翻译，下次启动生效。"),
+                "short_subgroups", false);
+        flag(tr("Unguarded buffer reads (Mali)", "不保护缓冲区读取（Mali）"),
+                tr("On Mali, reads past the end of a buffer are made safe (they give 0, as on the Switch) so the GPU "
+                        + "does not fault and drop a frame's work, which shows as black or dark scenes. On: turn that "
+                        + "off, for speed or to compare. Takes effect on the next start.",
+                        "在 Mali 上，越过缓冲区末尾的读取会被保护（返回 0，与 Switch 相同），避免 GPU 出错丢弃一帧的工作（表现为黑屏或场景变暗）。开启后关闭此保护，用于提速或对比。下次启动生效。"),
+                "no_robust", false);
         header(tr("Bug report", "问题报告"));
         note(tr("Stand where the problem shows, tap Capture this frame, wait a few seconds, then Save the bug report and "
                 + "send the zip from your Download folder.", "在能看到问题的位置点「捕获当前帧」，稍等几秒，再保存错误报告。压缩包位于下载目录。"));
@@ -1585,7 +1597,7 @@ final class SettingsMenu {
         "lsfg_sin_guarda", "sin_sombras", "sombras_media", "sombras_baja", "resolution_240", "resolution_360", "resolution_432", "resolution_480",
         "resolution_576", "resolution_648", "resolution_720", "dynres_standard", "dynres_wide", "sin_precalentado", "sin_pipelines_async", "pipeline_threads_1", "pipeline_threads_2",
         "pipeline_threads_3", "pipeline_threads_6", "async_present", "gpu_unswizzle", "no_shader_record", "no_shader_warmup",
-        "migas", "capture_button", "barreras_justas", "barrier_bits", "sin_aplazar_graficos", "no_adpf", "low_memory", "memory_saver", "sin_bindless_arrays",
+        "migas", "capture_button", "short_subgroups", "no_robust", "barreras_justas", "barrier_bits", "sin_aplazar_graficos", "no_adpf", "low_memory", "memory_saver", "sin_bindless_arrays",
         "sin_afinidad", "video_hw", "registro", "botones_xbox",
         "botones_retro", "sin_fps", TV_MODE, SYSTEM_BARS,
     };

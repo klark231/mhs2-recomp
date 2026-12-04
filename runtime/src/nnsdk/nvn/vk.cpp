@@ -207,13 +207,20 @@ bool create(VkContext& c, bool system_driver) {
     vkGetPhysicalDeviceFeatures(c.gpu, &features);
     features.robustBufferAccess = VK_FALSE;
     c.logic_op = features.logicOp == VK_TRUE;  // va encendida con el resto (pEnabledFeatures = features)
-    // DEPURACIÓN: <datos>/robusto al arrancar: con robustBufferAccess (los accesos fuera de un buffer devuelven 0, como
-    // los cbuf de Maxwell, en vez de leer memoria cualquiera).
+    // robustBufferAccess: a read past the end of a buffer gives 0 (as Maxwell's constant buffers do) instead of whatever
+    // memory is there. Adreno shrugs that off; an ARM Mali takes it as a GPU page fault, drops the whole batch of work
+    // (uploads included) and the picture goes black or dark until something rebuilds it (the MH Rise port saw the same).
+    // So on by default on Mali (vendor 0x13B5); <data>/no_robust turns it off there, <data>/robusto turns it on anywhere.
+    const auto data_flag = [](const char* name) {
+        const char* data = getenv("NIER_DATA");
+        return data && access((std::string(data) + "/" + name).c_str(), F_OK) == 0;
+    };
+    const bool arm = c.props.vendorID == 0x13B5;
     bool robust = false;
-    if (const char* data = getenv("NIER_DATA"); data && access((std::string(data) + "/robusto").c_str(), F_OK) == 0) {
+    if (data_flag("robusto") || (arm && !data_flag("no_robust"))) {
         features.robustBufferAccess = VK_TRUE;
         robust = true;
-        NVN_LOG("robustBufferAccess: sí (<datos>/robusto)\n");
+        NVN_LOG("robustBufferAccess: sí (%s)\n", arm ? "Mali" : "<datos>/robusto");
     }
     NVN_LOG("límites: salidas de vértice %u, entradas de fragmento %u, geometry entradas %u salidas %u vértices %u\n",
             c.props.limits.maxVertexOutputComponents, c.props.limits.maxFragmentInputComponents,

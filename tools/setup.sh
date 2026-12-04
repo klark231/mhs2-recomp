@@ -24,6 +24,8 @@ if [ ! -d "$TP/eden" ]; then
   git -C "$TP/eden" checkout -q FETCH_HEAD
   for patch in "$ROOT"/tools/patches/eden-*.patch; do git -C "$TP/eden" apply "$patch"; done
 fi
+# Changes that go in by script, after the patches (each checks it isn't there yet)
+python3 "$ROOT/tools/patches/eden_quad_butterfly.py" "$TP/eden/src/shader_recompiler/backend/spirv/emit_spirv_warp.cpp"
 # Same versions as Eden's cpmfile.json.
 clone fmt https://github.com/fmtlib/fmt.git 12.1.0
 clone sirit https://github.com/eden-emulator/sirit.git v1.0.5
