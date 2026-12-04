@@ -1913,7 +1913,30 @@ private:
     // (bcn.h), or stored as ASTC 4x4 (astc.h), Settings → Graphics → Textures as ASTC, on by default. decode_level: one
     // level's blocks (in rows, as deswizzled) to the image; astc_level its ASTC half.
     bool decode_level(Texture& t, const LevelLayout& lv, const uint8_t* blocks, uint32_t level, uint32_t layer,
-                      std::vector<std::pair<VkBuffer, VkBufferImageCopy>>& regions);
+                      std::vector<std::pair<VkBuffer, VkBufferImageCopy>>& regions, VkBuffer blocks_buffer = VK_NULL_HANDLE,
+                      VkDeviceSize blocks_offset = 0);
+    // BC1-BC5 decoded on the GPU (shaders/bc_decode.comp, as in MH Rise's port): the deswizzled blocks go to staging and
+    // a dispatch writes the texels the image is filled from, in the same submit, instead of the CPU decoding them.
+    // <data>/no_gpu_bc (live): on the CPU.
+    bool bc_on_gpu(const Texture& t);
+    bool bc_gpu_decode(const Texture& t, const LevelLayout& lv, VkBuffer blocks, VkDeviceSize offset, uint32_t level,
+                       uint32_t layer, std::vector<std::pair<VkBuffer, VkBufferImageCopy>>& regions);
+    VkDescriptorSetLayout bc_set_layout_ = VK_NULL_HANDLE;
+    VkPipelineLayout bc_layout_ = VK_NULL_HANDLE;
+    VkPipeline bc_pipeline_ = VK_NULL_HANDLE;
+    bool bc_setup_done_ = false;
+    // ASTC encoded on the GPU (shaders/astc_encode.comp, as in MH Rise's port), for a big level that isn't in the ASTC
+    // cache: its texels go to staging and the shader writes the blocks the image is filled from, in the same submit. The
+    // background encoder still makes its (better) copy for the cache, which the next load uses. Where the pipeline
+    // doesn't build or fails its self-test, or with <data>/cpu_astc (live), it's the background encoder with a stand-in.
+    bool astc_on_gpu();
+    bool astc_self_test();
+    bool astc_gpu_encode(const LevelLayout& lv, bcn::Kind kind, const uint8_t* blocks, const Staging::Alloc& out);
+    VkDescriptorSetLayout astc_set_layout_ = VK_NULL_HANDLE;
+    VkPipelineLayout astc_layout_ = VK_NULL_HANDLE;
+    VkPipeline astc_pipeline_ = VK_NULL_HANDLE;
+    bool astc_setup_done_ = false;
+    uint64_t prof_astc_gpu_ = 0;
     bool astc_level(Texture& t, const LevelLayout& lv, const uint8_t* blocks, uint32_t level, uint32_t layer,
                     std::vector<std::pair<VkBuffer, VkBufferImageCopy>>& regions);
     uint64_t prof_astc_encoded_ = 0, prof_astc_cached_ = 0, prof_astc_empty_ = 0, prof_astc_direct_ = 0;
@@ -1929,6 +1952,7 @@ private:
         uint32_t level = 0, layer = 0, width = 0, height = 0, wb = 0, hb = 0;
         uint8_t kind = 0;
         bool srgb = false, ok = false;
+        bool cache_only = false;  // the GPU already encoded the level: this is just the better copy for the cache
         std::vector<uint8_t> blocks, astc;
     };
     static constexpr size_t kAstcDeferTexels = 256 * 256;  // smaller levels are quick enough to encode in the submit
@@ -7119,7 +7143,11 @@ void Executor::upload(Texture& t) {
             // (decode_level, below)
             static thread_local std::vector<uint8_t> bc_scratch;
             Staging::Alloc a{};
-            if (t.bcn) {
+            const bool bc_gpu = t.bcn && !t.astc && bc_on_gpu(t);
+            if (bc_gpu) {  // (the blocks where the GPU decoder reads them)
+                a = staging_->alloc(linear_size, std::max<VkDeviceSize>(vk()->props.limits.minStorageBufferOffsetAlignment, 16));
+                if (!a.data) return;
+            } else if (t.bcn) {
                 bc_scratch.resize(linear_size);
                 a.data = bc_scratch.data();
             } else {
@@ -7172,7 +7200,7 @@ void Executor::upload(Texture& t) {
             }
             if (count_zeros && zeros * 100 > linear_size / 16) astc_missing = std::max<int>(astc_missing, static_cast<int>(level));
             if (t.bcn) {
-                if (!decode_level(t, lv, a.data, level, layer, regions)) return;
+                if (!decode_level(t, lv, a.data, level, layer, regions, bc_gpu ? a.buffer : VK_NULL_HANDLE, a.offset)) return;
                 continue;
             }
             VkBufferImageCopy r{};
@@ -7243,7 +7271,8 @@ bool Executor::astc_level(Texture& t, const LevelLayout& lv, const uint8_t* bloc
     }
     for (uint32_t z = 0; z < std::max(lv.depth, 1u); z++) {
         const uint8_t* slice = blocks + size_t{z} * slice_bc;
-        Staging::Alloc a = staging_->alloc(slice_astc, 16);
+        // (aligned for a storage buffer too: the GPU encoder can write it)
+        Staging::Alloc a = staging_->alloc(slice_astc, std::max<VkDeviceSize>(vk()->props.limits.minStorageBufferOffsetAlignment, 16));
         if (!a.data) return false;
         if (std::all_of(slice, slice + slice_bc, [](uint8_t b) { return b == 0; })) {
             // A level the game hasn't filled yet (or plain black): one colour, which ASTC holds as a void-extent block
@@ -7273,6 +7302,26 @@ bool Executor::astc_level(Texture& t, const LevelLayout& lv, const uint8_t* bloc
             const uint32_t w = lv.width_blocks * 4, h = lv.height_blocks * 4;
             if (cached) {
                 prof_astc_cached_++;
+            } else if (lv.depth <= 1 && size_t{lv.width} * lv.height >= kAstcDeferTexels && !NVN_FLAG("sync_astc") &&
+                       astc_on_gpu() && astc_gpu_encode(lv, kind, slice, a)) {
+                // Encoded on the GPU in this submit; the background encoder makes the cache's copy
+                AstcJob job;
+                job.texture = &t;
+                job.image = t.image;
+                job.key = key | 1;
+                job.cache_key = key;
+                job.level = level;
+                job.layer = layer;
+                job.width = lv.width;
+                job.height = lv.height;
+                job.wb = lv.width_blocks;
+                job.hb = lv.height_blocks;
+                job.kind = static_cast<uint8_t>(kind);
+                job.srgb = srgb;
+                job.cache_only = true;
+                job.blocks.assign(slice, slice + slice_bc);
+                defer_astc(std::move(job));
+                prof_astc_gpu_++;
             } else if (lv.depth <= 1 && size_t{lv.width} * lv.height >= kAstcDeferTexels && !NVN_FLAG("sync_astc")) {
                 // The stand-in now: every block its average colour, from the decoded texels (rows of blocks over the
                 // row pool); the encode goes to the background thread.
@@ -7355,8 +7404,10 @@ bool Executor::astc_level(Texture& t, const LevelLayout& lv, const uint8_t* bloc
 // A level of an unpacked BC texture: `blocks`, already in rows, come out as texels in staging chunks (as many rows as fit
 // in kStagingChunk each), decoded by rows of blocks over the row pool, one copy per chunk.
 bool Executor::decode_level(Texture& t, const LevelLayout& lv, const uint8_t* blocks, uint32_t level, uint32_t layer,
-                            std::vector<std::pair<VkBuffer, VkBufferImageCopy>>& regions) {
+                            std::vector<std::pair<VkBuffer, VkBufferImageCopy>>& regions, VkBuffer blocks_buffer,
+                            VkDeviceSize blocks_offset) {
     if (t.astc) return astc_level(t, lv, blocks, level, layer, regions);
+    if (blocks_buffer && bc_pipeline_) return bc_gpu_decode(t, lv, blocks_buffer, blocks_offset, level, layer, regions);
     const bcn::Kind kind = static_cast<bcn::Kind>(t.bcn);
     const uint32_t bb = bcn::block_bytes(kind), tb = bcn::texel_bytes(kind);
     const size_t pitch = size_t{lv.width} * tb, block_row = size_t{lv.width_blocks} * bb;
@@ -7392,7 +7443,7 @@ bool Executor::decode_level(Texture& t, const LevelLayout& lv, const uint8_t* bl
 }
 
 void Executor::defer_astc(AstcJob job) {
-    astc_waiting_[job.texture]++;
+    if (!job.cache_only) astc_waiting_[job.texture]++;
     {
         std::lock_guard lock(astc_mutex_);
         astc_todo_.push_back(std::move(job));
@@ -7440,6 +7491,7 @@ void Executor::apply_astc_results() {
     }
     bool open = false;  // the barrier before the copies, once
     for (AstcJob& j : done) {
+        if (j.cache_only) continue;  // (stored already; the image has the GPU's blocks)
         auto it = astc_waiting_.find(j.texture);
         if (it == astc_waiting_.end()) continue;  // retired meanwhile
         Texture& t = *j.texture;
@@ -7478,6 +7530,333 @@ void Executor::apply_astc_results() {
         vkCmdPipelineBarrier(cmd_, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &mb, 0, nullptr,
                              0, nullptr);
     }
+}
+
+bool Executor::astc_on_gpu() {
+#ifdef HAVE_astc_encode_SPV
+    if (NVN_FLAG("cpu_astc")) return false;
+    if (!astc_setup_done_) {
+        astc_setup_done_ = true;
+        VkContext* c = vk();
+        const VkDescriptorSetLayoutBinding b[2] = {
+            {0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+            {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}};
+        VkDescriptorSetLayoutCreateInfo dl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+        dl.bindingCount = 2;
+        dl.pBindings = b;
+        const VkPushConstantRange pc{VK_SHADER_STAGE_COMPUTE_BIT, 0, 3 * sizeof(uint32_t)};
+        VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+        pl.setLayoutCount = 1;
+        pl.pSetLayouts = &astc_set_layout_;
+        pl.pushConstantRangeCount = 1;
+        pl.pPushConstantRanges = &pc;
+        VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+        mi.codeSize = sizeof k_astc_encode_spv;
+        mi.pCode = k_astc_encode_spv;
+        VkShaderModule module = VK_NULL_HANDLE;
+        if (vkCreateDescriptorSetLayout(c->device, &dl, nullptr, &astc_set_layout_) == VK_SUCCESS &&
+            vkCreatePipelineLayout(c->device, &pl, nullptr, &astc_layout_) == VK_SUCCESS &&
+            vkCreateShaderModule(c->device, &mi, nullptr, &module) == VK_SUCCESS) {
+            VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+            ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
+            ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+            ci.stage.module = module;
+            ci.stage.pName = "main";
+            ci.layout = astc_layout_;
+            if (vkCreateComputePipelines(c->device, VK_NULL_HANDLE, 1, &ci, nullptr, &astc_pipeline_) != VK_SUCCESS)
+                astc_pipeline_ = VK_NULL_HANDLE;
+        }
+        if (module) vkDestroyShaderModule(c->device, module, nullptr);
+        if (astc_pipeline_ && !astc_self_test()) {
+            vkDestroyPipeline(c->device, astc_pipeline_, nullptr);
+            astc_pipeline_ = VK_NULL_HANDLE;
+        }
+        NVN_LOG("ASTC: big levels %s\n", astc_pipeline_ ? "encoded on the GPU at load (the CPU encoder fills the cache)"
+                                                         : "encoded on the CPU (the GPU encoder didn't build)");
+    }
+    return astc_pipeline_ != VK_NULL_HANDLE;
+#else
+    return false;  // (spirv.h from before astc_encode.comp: tools/shaders.sh adds it)
+#endif
+}
+
+// Before the GPU encoder is trusted with the game's textures: a 32x32 test picture (smooth gradients, hard edges, a few
+// flat blocks, some alpha) encoded on the GPU in a submit of its own, then decoded on the CPU and compared with the
+// original. A driver that miscompiles the shader would otherwise leave garbled textures on the screen with nothing
+// to fall back to; failing here, that phone encodes on the CPU (the background encoder, as before the GPU path).
+// The idea of testing the encoder on the phone first is from the Mesa wrapper's BCn path (GameNative's mesa, MIT).
+bool Executor::astc_self_test() {
+    VkContext* c = vk();
+    constexpr uint32_t kSize = 32, kBlocks = (kSize / 4) * (kSize / 4);
+    constexpr VkDeviceSize kTexels = kSize * kSize * 4, kOut = kBlocks * 16;
+    const VkDeviceSize align = std::max<VkDeviceSize>(c->props.limits.minStorageBufferOffsetAlignment, 256);
+    const VkDeviceSize out_at = (kTexels + align - 1) / align * align;
+    std::vector<uint8_t> picture(kTexels);
+    for (uint32_t y = 0; y < kSize; y++)
+        for (uint32_t x = 0; x < kSize; x++) {
+            uint8_t* p = &picture[(y * kSize + x) * 4];
+            const uint32_t block = (y / 4) * (kSize / 4) + x / 4;
+            if (block % 7 == 3) {  // flat
+                p[0] = 200, p[1] = 64, p[2] = 32, p[3] = 255;
+            } else if (y < kSize / 2) {  // gradients (each block's colours on one line, as one partition holds them)
+                const uint32_t t = x + y;
+                p[0] = static_cast<uint8_t>(t * 4), p[1] = static_cast<uint8_t>(255 - t * 4), p[2] = static_cast<uint8_t>(64 + t * 2);
+                p[3] = 255;
+            } else {  // an edge across each block, and alpha
+                const bool side = (x % 4) + (y % 4) >= 4;
+                p[0] = side ? 240 : 16, p[1] = side ? 220 : 40, p[2] = side ? 30 : 200;
+                p[3] = static_cast<uint8_t>(side ? 255 : 128);
+            }
+        }
+    VkBuffer buffer = VK_NULL_HANDLE;
+    VkDeviceMemory memory = VK_NULL_HANDLE;
+    VkDescriptorPool pool = VK_NULL_HANDLE;
+    VkCommandBuffer cb = VK_NULL_HANDLE;
+    VkFence fence = VK_NULL_HANDLE;
+    const char* why = nullptr;
+    double mean = 0;
+    int worst = 0;
+    do {
+        VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+        bi.size = out_at + kOut;
+        bi.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+        if (vkCreateBuffer(c->device, &bi, nullptr, &buffer) != VK_SUCCESS) { why = "no buffer"; break; }
+        VkMemoryRequirements req;
+        vkGetBufferMemoryRequirements(c->device, buffer, &req);
+        VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+        ai.allocationSize = req.size;
+        ai.memoryTypeIndex = find_memory(req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+        void* mapped = nullptr;
+        if (vkAllocateMemory(c->device, &ai, nullptr, &memory) != VK_SUCCESS ||
+            vkBindBufferMemory(c->device, buffer, memory, 0) != VK_SUCCESS ||
+            vkMapMemory(c->device, memory, 0, VK_WHOLE_SIZE, 0, &mapped) != VK_SUCCESS) { why = "no memory"; break; }
+        auto* bytes = static_cast<uint8_t*>(mapped);
+        memcpy(bytes, picture.data(), kTexels);
+        memset(bytes + out_at, 0, kOut);
+        const VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2};
+        VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+        pi.maxSets = 1;
+        pi.poolSizeCount = 1;
+        pi.pPoolSizes = &size;
+        VkDescriptorSet set = VK_NULL_HANDLE;
+        VkDescriptorSetAllocateInfo si{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+        si.descriptorSetCount = 1;
+        si.pSetLayouts = &astc_set_layout_;
+        if (vkCreateDescriptorPool(c->device, &pi, nullptr, &pool) != VK_SUCCESS ||
+            (si.descriptorPool = pool, vkAllocateDescriptorSets(c->device, &si, &set) != VK_SUCCESS)) { why = "no descriptor set"; break; }
+        const VkDescriptorBufferInfo in{buffer, 0, kTexels}, to{buffer, out_at, kOut};
+        VkWriteDescriptorSet wr[2] = {{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}, {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}};
+        for (int k = 0; k < 2; k++) {
+            wr[k].dstSet = set;
+            wr[k].dstBinding = static_cast<uint32_t>(k);
+            wr[k].descriptorCount = 1;
+            wr[k].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            wr[k].pBufferInfo = k ? &to : &in;
+        }
+        vkUpdateDescriptorSets(c->device, 2, wr, 0, nullptr);
+        VkCommandBufferAllocateInfo ci{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+        ci.commandPool = pool_;
+        ci.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+        ci.commandBufferCount = 1;
+        VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+        if (vkAllocateCommandBuffers(c->device, &ci, &cb) != VK_SUCCESS || vkCreateFence(c->device, &fi, nullptr, &fence) != VK_SUCCESS) {
+            why = "no command buffer";
+            break;
+        }
+        VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+        begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        vkBeginCommandBuffer(cb, &begin);
+        const uint32_t params[3] = {kSize / 4, kSize / 4, 1};
+        vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, astc_pipeline_);
+        vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, astc_layout_, 0, 1, &set, 0, nullptr);
+        vkCmdPushConstants(cb, astc_layout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof params, params);
+        vkCmdDispatch(cb, (kBlocks + 63) / 64, 1, 1);
+        VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+        mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+        mb.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+        vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
+        vkEndCommandBuffer(cb);
+        VkSubmitInfo sub{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+        sub.commandBufferCount = 1;
+        sub.pCommandBuffers = &cb;
+        VkResult r;
+        {
+            std::lock_guard qlock(vk_queue_mutex());
+            r = vkQueueSubmit(c->queue, 1, &sub, fence);
+        }
+        if (r != VK_SUCCESS || vkWaitForFences(c->device, 1, &fence, VK_TRUE, 2'000'000'000ull) != VK_SUCCESS) {
+            why = "the submit didn't finish";
+            break;
+        }
+        std::vector<uint8_t> back(kTexels);
+        if (!astc::decode(bytes + out_at, kSize, kSize, back.data())) { why = "the CPU decoder failed"; break; }
+        uint64_t sum = 0;
+        for (size_t k = 0; k < kTexels; k++) {
+            const int d = std::abs(int(back[k]) - int(picture[k]));
+            sum += d;
+            worst = std::max(worst, d);
+        }
+        mean = double(sum) / double(kTexels);
+        // (one partition: a block with an edge comes out softer, but nothing near a wrong colour or a missing block)
+        if (mean > 6.0 || worst > 96) why = "the blocks it wrote are wrong";
+    } while (false);
+    if (fence) vkDestroyFence(c->device, fence, nullptr);
+    if (cb) vkFreeCommandBuffers(c->device, pool_, 1, &cb);
+    if (pool) vkDestroyDescriptorPool(c->device, pool, nullptr);
+    if (buffer) vkDestroyBuffer(c->device, buffer, nullptr);
+    if (memory) vkFreeMemory(c->device, memory, nullptr);
+    if (why)
+        NVN_LOG("ASTC: the GPU encoder's self-test failed (%s; mean error %.2f, worst %d): big levels go to the CPU\n", why,
+                mean, worst);
+    else
+        NVN_LOG("ASTC: the GPU encoder's self-test passed (mean error %.2f, worst %d)\n", mean, worst);
+    return why == nullptr;
+}
+
+// The level's texels (whole blocks) decoded into staging, and a dispatch that writes its ASTC blocks to `out`. false:
+// nothing recorded (too big for one staging range, or no staging or set left), and the caller encodes on the CPU.
+bool Executor::astc_gpu_encode(const LevelLayout& lv, bcn::Kind kind, const uint8_t* blocks, const Staging::Alloc& out) {
+    const VkDeviceSize align = std::max<VkDeviceSize>(vk()->props.limits.minStorageBufferOffsetAlignment, 16);
+    const uint32_t w = lv.width_blocks * 4, h = lv.height_blocks * 4;
+    const size_t bytes = size_t{w} * h * 4, count = size_t{lv.width_blocks} * lv.height_blocks;
+    Staging::Alloc texels = staging_->alloc(bytes, align);  // (up to kStagingChunk: 2048x2048)
+    const VkDescriptorSet set = texels.data ? descriptor_set(astc_set_layout_) : VK_NULL_HANDLE;
+    if (!set) return false;
+    {
+        LoadTimer timer(*this, kLdDeswizzle, bytes);
+        bcn::decode(kind, blocks, lv.width_blocks, lv.height_blocks, texels.data, size_t{w} * 4, w, h);
+    }
+    const VkDescriptorBufferInfo in{texels.buffer, texels.offset, bytes}, to{out.buffer, out.offset, count * 16};
+    VkWriteDescriptorSet wr[2] = {{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}, {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}};
+    for (int k = 0; k < 2; k++) {
+        wr[k].dstSet = set;
+        wr[k].dstBinding = static_cast<uint32_t>(k);
+        wr[k].descriptorCount = 1;
+        wr[k].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        wr[k].pBufferInfo = k ? &to : &in;
+    }
+    vkUpdateDescriptorSets(vk()->device, 2, wr, 0, nullptr);
+    const uint32_t groups = static_cast<uint32_t>((count + 63) / 64);
+    const uint32_t gx = std::min<uint32_t>(groups, 65535), gy = (groups + gx - 1) / gx;
+    const uint32_t params[3] = {lv.width_blocks, lv.height_blocks, gx};
+    note_gpu_work();
+    vkCmdBindPipeline(cmd_, VK_PIPELINE_BIND_POINT_COMPUTE, astc_pipeline_);
+    vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_COMPUTE, astc_layout_, 0, 1, &set, 0, nullptr);
+    vkCmdPushConstants(cmd_, astc_layout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof params, params);
+    vkCmdDispatch(cmd_, gx, gy, 1);
+    // the blocks, before the copy to the image (recorded by upload after this)
+    VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+    mb.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+    vkCmdPipelineBarrier(cmd_, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &mb, 0, nullptr,
+                         0, nullptr);
+    return true;
+}
+
+bool Executor::bc_on_gpu(const Texture& t) {
+#ifdef HAVE_bc_decode_SPV
+    const bcn::Kind kind = static_cast<bcn::Kind>(t.bcn);
+    if (kind < bcn::kBC1 || kind > bcn::kBC5S || NVN_FLAG("no_gpu_bc")) return false;
+    if (!bc_setup_done_) {
+        bc_setup_done_ = true;
+        VkContext* c = vk();
+        const VkDescriptorSetLayoutBinding b[2] = {
+            {0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+            {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}};
+        VkDescriptorSetLayoutCreateInfo dl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+        dl.bindingCount = 2;
+        dl.pBindings = b;
+        const VkPushConstantRange pc{VK_SHADER_STAGE_COMPUTE_BIT, 0, 5 * sizeof(uint32_t)};
+        VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+        pl.setLayoutCount = 1;
+        pl.pSetLayouts = &bc_set_layout_;
+        pl.pushConstantRangeCount = 1;
+        pl.pPushConstantRanges = &pc;
+        VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+        mi.codeSize = sizeof k_bc_decode_spv;
+        mi.pCode = k_bc_decode_spv;
+        VkShaderModule module = VK_NULL_HANDLE;
+        if (vkCreateDescriptorSetLayout(c->device, &dl, nullptr, &bc_set_layout_) == VK_SUCCESS &&
+            vkCreatePipelineLayout(c->device, &pl, nullptr, &bc_layout_) == VK_SUCCESS &&
+            vkCreateShaderModule(c->device, &mi, nullptr, &module) == VK_SUCCESS) {
+            VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+            ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
+            ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+            ci.stage.module = module;
+            ci.stage.pName = "main";
+            ci.layout = bc_layout_;
+            if (vkCreateComputePipelines(c->device, VK_NULL_HANDLE, 1, &ci, nullptr, &bc_pipeline_) != VK_SUCCESS)
+                bc_pipeline_ = VK_NULL_HANDLE;
+        }
+        if (module) vkDestroyShaderModule(c->device, module, nullptr);
+        NVN_LOG("BC1-BC5 textures: %s\n", bc_pipeline_ ? "decoded on the GPU" : "the GPU decoder didn't build, decoded on the CPU");
+    }
+    return bc_pipeline_ != VK_NULL_HANDLE;
+#else
+    (void)t;
+    return false;  // (spirv.h from before bc_decode.comp: tools/shaders.sh adds it)
+#endif
+}
+
+bool Executor::bc_gpu_decode(const Texture& t, const LevelLayout& lv, VkBuffer blocks, VkDeviceSize offset, uint32_t level,
+                             uint32_t layer, std::vector<std::pair<VkBuffer, VkBufferImageCopy>>& regions) {
+    const bcn::Kind kind = static_cast<bcn::Kind>(t.bcn);
+    const VkDeviceSize align = std::max<VkDeviceSize>(vk()->props.limits.minStorageBufferOffsetAlignment, 16);
+    // Texels per output row: BC4 and BC5 rounded up to whole 32-bit words (4 R8 or 2 RG8 texels; bc_decode.comp writes
+    // a word per invocation). The copy to the image skips the extra ones (bufferRowLength).
+    const uint32_t tb = bcn::texel_bytes(kind), row_texels = (lv.width + 4 / tb - 1) / (4 / tb) * (4 / tb);
+    const size_t pitch = size_t{row_texels} * tb, block_row = size_t{lv.width_blocks} * bcn::block_bytes(kind);
+    const uint32_t per_chunk = static_cast<uint32_t>(std::max<size_t>(1, kStagingChunk / std::max<size_t>(pitch * 4, 1)));
+    LoadTimer timer(*this, kLdDeswizzle, size_t{lv.width} * lv.height * 4);
+    note_gpu_work();
+    vkCmdBindPipeline(cmd_, VK_PIPELINE_BIND_POINT_COMPUTE, bc_pipeline_);
+    bool any = false;
+    for (uint32_t z = 0; z < std::max(lv.depth, 1u); z++) {
+        for (uint32_t by = 0; by < lv.height_blocks; by += per_chunk) {
+            const uint32_t hb = std::min(per_chunk, lv.height_blocks - by);
+            const uint32_t rows = std::min(hb * 4, lv.height - std::min(lv.height, by * 4));
+            if (!rows) break;
+            Staging::Alloc out = staging_->alloc(pitch * rows, align);
+            const VkDescriptorSet set = out.data ? descriptor_set(bc_set_layout_) : VK_NULL_HANDLE;
+            if (!set) return false;
+            // The blocks of this slice and these rows, bound from an aligned offset; the rest goes in src_word.
+            const VkDeviceSize first = offset + (VkDeviceSize{z} * lv.height_blocks + by) * block_row;
+            const VkDeviceSize base = first / align * align;
+            const VkDescriptorBufferInfo src{blocks, base, VK_WHOLE_SIZE}, dst{out.buffer, out.offset, pitch * rows};
+            VkWriteDescriptorSet w[2] = {{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}, {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}};
+            for (int k = 0; k < 2; k++) {
+                w[k].dstSet = set;
+                w[k].dstBinding = static_cast<uint32_t>(k);
+                w[k].descriptorCount = 1;
+                w[k].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+                w[k].pBufferInfo = k ? &dst : &src;
+            }
+            vkUpdateDescriptorSets(vk()->device, 2, w, 0, nullptr);
+            const uint32_t params[5] = {static_cast<uint32_t>((first - base) / 4), row_texels, rows, lv.width_blocks,
+                                        static_cast<uint32_t>(kind)};
+            vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_COMPUTE, bc_layout_, 0, 1, &set, 0, nullptr);
+            vkCmdPushConstants(cmd_, bc_layout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof params, params);
+            note_gpu_work();
+            vkCmdDispatch(cmd_, (static_cast<uint32_t>(pitch / 4) + 7) / 8, (rows + 7) / 8, 1);
+            any = true;
+            VkBufferImageCopy r{};
+            r.bufferOffset = out.offset;
+            r.bufferRowLength = row_texels;
+            r.bufferImageHeight = rows;
+            r.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, level, layer, 1};
+            r.imageOffset = {0, static_cast<int32_t>(by * 4), static_cast<int32_t>(z)};
+            r.imageExtent = {lv.width, rows, 1};
+            regions.emplace_back(out.buffer, r);
+        }
+    }
+    if (any) {  // the texels, before the copies to the image (recorded by upload after this)
+        VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+        mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+        mb.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+        vkCmdPipelineBarrier(cmd_, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &mb, 0,
+                             nullptr, 0, nullptr);
+    }
+    return true;
 }
 
 bool Executor::unswizzle_on_gpu() {
@@ -17998,12 +18377,15 @@ void Executor::profile_frame() {
             (unsigned long long)prof_reads_[4], (unsigned long long)prof_reads_[5], gpu_written_ranges_.size());
     NVN_LOG("perfil compute: %llu lecturas solo parcialmente dentro; texturas subidas: %llu MB\n", (unsigned long long)prof_partial_,
             (unsigned long long)(prof_texture_bytes_ >> 20));
-    if (prof_astc_encoded_ || prof_astc_cached_ || prof_astc_empty_ || prof_astc_direct_ || prof_astc_deferred_ || prof_astc_applied_)
+    if (prof_astc_encoded_ || prof_astc_cached_ || prof_astc_empty_ || prof_astc_direct_ || prof_astc_deferred_ || prof_astc_applied_ ||
+        prof_astc_gpu_)
         NVN_LOG("ASTC levels: %llu encoded in the submit, %llu from the cache, %llu one colour, %llu converted directly, "
-                "%llu sent to the background, %llu back from it\n",
+                "%llu sent to the background, %llu back from it, %llu encoded on the GPU\n",
                 (unsigned long long)prof_astc_encoded_, (unsigned long long)prof_astc_cached_, (unsigned long long)prof_astc_empty_,
-                (unsigned long long)prof_astc_direct_, (unsigned long long)prof_astc_deferred_, (unsigned long long)prof_astc_applied_);
+                (unsigned long long)prof_astc_direct_, (unsigned long long)prof_astc_deferred_, (unsigned long long)prof_astc_applied_,
+                (unsigned long long)prof_astc_gpu_);
     prof_astc_encoded_ = prof_astc_cached_ = prof_astc_empty_ = prof_astc_direct_ = prof_astc_deferred_ = prof_astc_applied_ = 0;
+    prof_astc_gpu_ = 0;
     NVN_LOG("perfil texturas: %.2f niveles por frame subidos por escrituras exactas (WriteTexels o páginas vigiladas), %llu que la "
             "huella muestreada no veía; %.2f MB/frame por la huella entera; %llu texturas vigiladas desde el arranque\n",
             prof_forced_levels_ / double(period), (unsigned long long)prof_forced_unseen_,

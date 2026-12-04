@@ -591,19 +591,7 @@ final class SettingsMenu {
     }
 
     private void buildPerformance() {
-        header(tr("Weak phones", "低端手机"));
-        action(tr("Low-end preset", "低配预设"),
-                tr("For phones that stay under 30 fps: 480p with dynamic resolution, low shadows, no depth pre-pass and 4x "
-                        + "texture filtering. Each can be changed back on its own below and in Graphics. Restart the game "
-                        + "for all of it to apply.", "适合帧率低于 30 的手机：480p 加动态分辨率、低阴影、跳过深度预处理、4x 纹理过滤。各项可在下方及图形设置中单独改回。重启游戏后全部生效。"),
-                () -> {
-                    for (String r : new String[] {"resolution_720", "resolution_648", "resolution_576", "resolution_432",
-                            "resolution_360", "resolution_240", "dynres_wide", "sombras_media", "sin_af", "sin_sombras"})
-                        put(r, false);
-                    for (String r : new String[] {"resolution_480", "dynres_standard", "sombras_baja", "sin_prepase", "af_4x"})
-                        put(r, true);
-                    build();
-                });
+        header(tr("GPU work", "GPU 负载"));
         flag(tr("Skip the depth pre-pass", "跳过深度预处理"),
                 tr("The game draws every object's depth once before drawing it in colour, so hidden pixels aren't shaded "
                         + "twice. Mali and Adreno already reject those themselves, so on a phone this mostly costs time: "
@@ -611,7 +599,6 @@ final class SettingsMenu {
                         + "depth itself. If something flickers or shows through walls, turn it off. Applies at once.",
                         "游戏会先绘制所有物体的深度，再绘制颜色，以免被遮挡的像素被着色两次。Mali 与 Adreno 本身已能剔除这些像素，因此在手机上这一步主要是额外开销：每帧约 300-500 次绘制（数毫秒的 CPU 与 GPU）。开启后跳过，由颜色阶段自行进行深度测试。若出现闪烁或穿墙显示请关闭。立即生效。"),
                 "sin_prepase", false);
-        header(tr("GPU work", "GPU 负载"));
         flag(tr("Skip empty GPU barriers", "跳过空 GPU 屏障"),
                 tr("Many of the GPU's full stops in a frame come right after another one with nothing in between, and still "
                         + "make the GPU wait and flush. On: those are skipped (less waiting, a little less heat). Off by "

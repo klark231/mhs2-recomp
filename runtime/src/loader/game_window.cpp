@@ -1,5 +1,6 @@
-// See game_window.h. MH Stories 2 1.5.2 sets its screen size once, as its renderer starts (main+0x1382d84..): the
-// handheld size (1280x720) and the docked one (1920x1080) as literal numbers, kept in the renderer at +0x109fb68
+// See game_window.h. MH Stories 2 1.5.2 sets its screen size once, as its renderer starts: the caller (main+0x8d9114)
+// passes the docked size (1920x1080) and the handheld one (1280x720) as literal numbers, and the renderer
+// (main+0x1382d84..) has its own defaults when none are passed; kept in the renderer at +0x109fb68
 // (docked) and +0x109fb70 (handheld); the one for the current mode goes to +0xf0, and the scene targets, the menu
 // scene (its 0.703 x 0.75 share) and the dynamic resolution tables (shares of it) all follow that size. There's no
 // 16:9 constant behind the camera: its shape is the screen's. So a wider width there gives a wider picture.
@@ -37,6 +38,11 @@ struct Site {
 // The widths only: the heights stay. main+0x1337fdc is the fallback of another object when the renderer isn't
 // there yet (its +0xe8 size).
 constexpr Site kSites[] = {
+    // The sizes the game hands its renderer as it creates it (main+0x8d9114: {1920, 1080, 1280, 720} on the stack, the
+    // renderer's +0x109fb68 table): what the scene really follows ([screen probe] of 2026-12-05: with only the sites
+    // below patched, the table still said 1280x720)
+    {0x8d9114, movz_x(8, 1920), true, 8, true},
+    {0x8d9118, movz_x(9, 1280), true, 9, false},
     {0x1382d84, movz_w(20, 1280), false, 20, false},
     {0x1382dac, movz_x(9, 1920), true, 9, true},
     {0x1382dc4, movz_w(10, 1280), false, 10, false},
@@ -44,6 +50,7 @@ constexpr Site kSites[] = {
 };
 // The heights next to them, checked only (another version of the game: nothing is touched)
 constexpr std::pair<uint32_t, uint32_t> kChecks[] = {
+    {0x8d911c, 0xF2C05A09 /* movk x9, #0x2d0, lsl #32 */}, {0x8d9120, 0xF2C08708 /* movk x8, #0x438, lsl #32 */},
     {0x1382d88, movz_w(28, 720)}, {0x1382db0, 0xF2C08709 /* movk x9, #0x438, lsl #32 */},
     {0x1382dcc, movz_w(10, 720)}, {0x1337fe4, movz_w(8, 720)},
 };
