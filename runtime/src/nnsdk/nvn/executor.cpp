@@ -10380,14 +10380,23 @@ Texture* Executor::target_owner(Texture* t) const {
     if (!maybe_target(t->storage)) return t;  // no está en el mapa (ver target_bits_)
     auto it = target_by_storage_.find(t->storage);
     if (it == target_by_storage_.end() || it->second == t) return t;
+    auto fits = [t](const Texture* o) {
+        const TextureDesc& a = o->desc;
+        const TextureDesc& b = t->desc;
+        return o->image && !o->limbo && a.width == b.width && a.height == b.height && a.format == b.format &&
+               a.target == b.target && std::max(a.samples, 1) == std::max(b.samples, 1) &&
+               std::max(a.levels, 1) == std::max(b.levels, 1) && std::max(a.depth, 1) == std::max(b.depth, 1);
+    };
     Texture* o = it->second;
-    const TextureDesc& a = o->desc;
-    const TextureDesc& b = t->desc;
-    if (!o->image || o->limbo || a.width != b.width || a.height != b.height || a.format != b.format || a.target != b.target ||
-        std::max(a.samples, 1) != std::max(b.samples, 1) || std::max(a.levels, 1) != std::max(b.levels, 1) ||
-        std::max(a.depth, 1) != std::max(b.depth, 1))
-        return t;
-    return o;
+    if (fits(o)) return o;
+    // The memory's owner is of another shape: the owner of this shape in it, if there is one (shape_owners_). MH Stories 2
+    // makes new targets, new texture objects, in the same memory each time its resolution changes (scene_resolution.cpp):
+    // with only the owner by address, a new one of an old shape painted its own image while the textures that sample that
+    // memory read the image of the first one of that shape, a picture from before (smeared bands, a seam in the middle).
+    if (NVN_FLAG("sin_dueno_forma")) return t;
+    auto so = shape_owners_.find(shape_key(*t));
+    if (so == shape_owners_.end() || so->second == t || so->second->storage != t->storage || !fits(so->second)) return t;
+    return so->second;
 }
 
 // Los targets de un SetRenderTargets con cada adjunto cambiado por la dueña de su memoria (target_owner). Las vistas, las
