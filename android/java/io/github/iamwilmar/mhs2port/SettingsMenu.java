@@ -353,7 +353,56 @@ final class SettingsMenu {
                         + "default; 4x is a little lighter; off is the console's look. For new textures: reopen the game to see "
                         + "it everywhere.", "各向异性过滤让倾斜视角下的地面和墙面纹理保持清晰。16x 为默认；4x 略轻；关闭为主机原画面。对新加载的纹理生效，重启游戏后全部生效。"),
                 new String[] {"16x", "4x", tr("Off", "关")}, new String[] {null, "af_4x", "sin_af"});
+        if (gpu == null) gpu = GpuInfo.read(folder);
+        if (gpu.noBc()) {
+            header(tr("Textures", "纹理"));
+            note(tr("This GPU can't read the game's BC textures (Mali on MediaTek and Exynos, PowerVR…), so the port "
+                    + "unpacks them as they load.", "此 GPU 无法读取游戏的 BC 纹理（联发科与 Exynos 的 Mali、PowerVR 等），移植版会在加载时将其解压。"));
+            flag(tr("Textures as ASTC", "使用 ASTC 纹理"),
+                    tr("Keeps them compressed as ASTC, which this GPU reads, instead of unpacking them to 4-8 times their "
+                            + "size: less memory and less memory traffic every frame. Most convert straight across; the rest "
+                            + "are encoded in the background the first time (shown slightly blurry until done) and kept in a "
+                            + "cache in the app's storage for later loads. Off: unpacked, sharper on the first load, more "
+                            + "memory. Restart the game to apply.",
+                            "将其保持为此 GPU 可读取的 ASTC 压缩格式，而不是解压为 4-8 倍大小：占用内存更少，每帧的内存带宽也更低。"
+                                    + "大部分可直接转换；其余首次在后台编码（完成前略显模糊），并保存在应用存储的缓存中供之后使用。"
+                                    + "关闭后改为解压，首次加载更清晰但占用更多内存。重启游戏生效。"),
+                    "no_bc_astc", true);
+            action(tr("Clear the ASTC cache", "清除 ASTC 缓存"),
+                    tr("Deletes the encoded textures (", "删除应用内已编码的纹理（") + astcCacheSize()
+                            + tr(") from the app's storage. They're encoded again as they load. Uninstalling the app deletes "
+                                    + "them too.", "）。之后加载时会重新编码；卸载应用也会删除它们。"),
+                    () -> {
+                        clearAstcCache();
+                        build();
+                    });
+        }
     }
+
+    // The ASTC cache (runtime: nvn/astc.cpp): in the app's files folder, or the data folder with astc_cache_in_data_folder
+    private File[] astcCacheDirs() {
+        return new File[] {new File(activity.getFilesDir(), "astc_cache"), folder != null ? new File(folder, "astc_cache") : null};
+    }
+
+    private String astcCacheSize() {
+        long bytes = 0;
+        for (File dir : astcCacheDirs()) {
+            File[] files = dir != null ? dir.listFiles() : null;
+            if (files != null)
+                for (File f : files) bytes += f.length();
+        }
+        return String.format(java.util.Locale.ROOT, "%.0f MB", bytes / 1048576.0);
+    }
+
+    private void clearAstcCache() {
+        for (File dir : astcCacheDirs()) {
+            File[] files = dir != null ? dir.listFiles() : null;
+            if (files != null)
+                for (File f : files) f.delete();
+        }
+    }
+
+    private GpuInfo gpu;  // the GPU the game last started on (gpu.txt): options for that GPU only
 
     // ---- GPU driver (Drivers, DriverActivity; runtime/src/nnsdk/nvn/driver.cpp, from MH Rise's port) ----------------------
 
@@ -1597,7 +1646,7 @@ final class SettingsMenu {
         "lsfg_sin_guarda", "sin_sombras", "sombras_media", "sombras_baja", "resolution_240", "resolution_360", "resolution_432", "resolution_480",
         "resolution_576", "resolution_648", "resolution_720", "dynres_standard", "dynres_wide", "sin_precalentado", "sin_pipelines_async", "pipeline_threads_1", "pipeline_threads_2",
         "pipeline_threads_3", "pipeline_threads_6", "async_present", "gpu_unswizzle", "no_shader_record", "no_shader_warmup",
-        "migas", "capture_button", "short_subgroups", "no_robust", "barreras_justas", "barrier_bits", "sin_aplazar_graficos", "no_adpf", "low_memory", "memory_saver", "sin_bindless_arrays",
+        "migas", "capture_button", "short_subgroups", "no_robust", "no_bc_astc", "bc_on_cpu", "sync_astc", "astc_cache_in_data_folder", "barreras_justas", "barrier_bits", "sin_aplazar_graficos", "no_adpf", "low_memory", "memory_saver", "sin_bindless_arrays",
         "sin_afinidad", "video_hw", "registro", "botones_xbox",
         "botones_retro", "sin_fps", TV_MODE, SYSTEM_BARS,
     };

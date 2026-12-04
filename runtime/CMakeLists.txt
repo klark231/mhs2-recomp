@@ -46,6 +46,8 @@ add_library(nnsdk SHARED
   src/nnsdk/nvn/cmdbuf.cpp
   src/nnsdk/nvn/checkpoints.cpp
   src/nnsdk/nvn/formats.cpp
+  src/nnsdk/nvn/bcn.cpp
+  src/nnsdk/nvn/astc.cpp
   src/nnsdk/nvn/executor.cpp
   src/nnsdk/nvn/gpu_memory.cpp
   src/nnsdk/nvn/memory.cpp
@@ -121,6 +123,15 @@ target_link_libraries(nnsdk PRIVATE opus)
 # del sistema o uno del usuario cargado con libadrenotools (nvn/driver.cpp). Las librerías de hooks de libadrenotools
 # (libhook_impl.so, libmain_hook.so, libfile_redirect_hook.so, libgsl_alloc_hook.so) van en la APK junto a libnnsdk.so.
 target_sources(nnsdk PRIVATE ${EXTERNAL}/volk/volk.c)
+# ARM's ASTC encoder (Apache-2.0, unmodified; from MH Rise's port): BC textures re-encoded as ASTC on GPUs without BC
+# (nvn/astc.cpp). NEON only.
+file(GLOB ASTCENC_SOURCES ${EXTERNAL}/astcenc/*.cpp)
+add_library(astcenc STATIC ${ASTCENC_SOURCES})
+target_compile_definitions(astcenc PRIVATE ASTCENC_NEON=1 ASTCENC_SVE=0 ASTCENC_SSE=0 ASTCENC_AVX=0 ASTCENC_POPCNT=0
+                                           ASTCENC_F16C=0)
+target_compile_options(astcenc PRIVATE -w -O2)
+target_include_directories(astcenc PUBLIC ${EXTERNAL}/astcenc)
+target_link_libraries(nnsdk PRIVATE astcenc)
 target_include_directories(nnsdk PRIVATE ${EXTERNAL}/volk)
 target_compile_definitions(nnsdk PRIVATE VK_NO_PROTOTYPES VK_USE_PLATFORM_ANDROID_KHR)
 target_link_libraries(nnsdk PRIVATE adrenotools android mediandk aaudio z jnigraphics dl)

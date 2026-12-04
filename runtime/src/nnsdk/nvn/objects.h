@@ -98,6 +98,11 @@ struct Texture {
     uint64_t gpu_bytes = 0;
     uint64_t used_frame = 0;  // last executor frame anything asked for its image (memory_saver)
     VkFormat vk_format = VK_FORMAT_UNDEFINED;
+    uint8_t bcn = 0;    // bcn::Kind: the GPU has no BC, so it's stored unpacked (bcn.h); 0: as the game made it
+    bool astc = false;  // with bcn: stored as ASTC 4x4 instead of RGBA8 (astc.h)
+    // Executor, BC stored as ASTC: levels a background thread is still encoding (layer * 16 + level → the key of the
+    // job; 0 none). Until one is back, the level holds a stand-in (each 4x4 block its average colour).
+    std::vector<uint64_t> astc_pending;
     VkImageAspectFlags aspect = 0;
     uint32_t layers = 1;
     // sombras_2x (ejecutor): la imagen de Vulkan es scale veces más grande que la textura del juego (los mapas de sombra

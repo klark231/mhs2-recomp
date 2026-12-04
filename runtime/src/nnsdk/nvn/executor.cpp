@@ -50,6 +50,8 @@
 #include "nnsdk/runtime.h"
 #include "nnsdk/nvn/flags.h"
 #include "nnsdk/nvn/formats.h"
+#include "nnsdk/nvn/astc.h"
+#include "nnsdk/nvn/bcn.h"
 #include "nnsdk/nvn/records_file.h"
 #include "nnsdk/nvn/shaders/spirv.h"
 #include "nvn_traductor_huella.h"  // NVN_TRADUCTOR_HUELLA: los registros del precalentado son de este traductor
@@ -1907,6 +1909,38 @@ private:
     VkPipeline unswizzle_pipeline_ = VK_NULL_HANDLE;
     bool unswizzle_setup_done_ = false;
     uint64_t prof_gpu_unswizzled_ = 0;
+    // BC textures on a GPU without BC (Mali, PowerVR…; from the MH Rise port): unpacked on the CPU as they're uploaded
+    // (bcn.h), or stored as ASTC 4x4 (astc.h), Settings → Graphics → Textures as ASTC, on by default. decode_level: one
+    // level's blocks (in rows, as deswizzled) to the image; astc_level its ASTC half.
+    bool decode_level(Texture& t, const LevelLayout& lv, const uint8_t* blocks, uint32_t level, uint32_t layer,
+                      std::vector<std::pair<VkBuffer, VkBufferImageCopy>>& regions);
+    bool astc_level(Texture& t, const LevelLayout& lv, const uint8_t* blocks, uint32_t level, uint32_t layer,
+                    std::vector<std::pair<VkBuffer, VkBufferImageCopy>>& regions);
+    uint64_t prof_astc_encoded_ = 0, prof_astc_cached_ = 0, prof_astc_empty_ = 0, prof_astc_direct_ = 0;
+    // Deferred encodes: a big level that isn't in the ASTC cache is encoded by a background thread instead of inside the
+    // submit (seconds of it the first time a scene's textures load). Meanwhile the level holds a stand-in, each 4x4 block
+    // its average colour (a void-extent ASTC block: a quarter-resolution picture, no encoder needed), so nothing is
+    // missing or black; the encoded level replaces it when it's back, and goes to the cache for the next load.
+    // <data>/sync_astc (live): encoded in the submit.
+    struct AstcJob {
+        Texture* texture = nullptr;  // only compared: astc_waiting_ says whether it's still there
+        VkImage image = VK_NULL_HANDLE;
+        uint64_t key = 0, cache_key = 0;  // key: what astc_pending holds for it (never 0); cache_key: the disk cache's
+        uint32_t level = 0, layer = 0, width = 0, height = 0, wb = 0, hb = 0;
+        uint8_t kind = 0;
+        bool srgb = false, ok = false;
+        std::vector<uint8_t> blocks, astc;
+    };
+    static constexpr size_t kAstcDeferTexels = 256 * 256;  // smaller levels are quick enough to encode in the submit
+    void defer_astc(AstcJob job);
+    void apply_astc_results();
+    void astc_worker();
+    std::mutex astc_mutex_;
+    std::condition_variable astc_cv_;
+    std::deque<AstcJob> astc_todo_, astc_done_;
+    bool astc_started_ = false;
+    std::unordered_map<Texture*, int> astc_waiting_;  // textures with levels away, and how many (under g_mutex)
+    uint64_t prof_astc_deferred_ = 0, prof_astc_applied_ = 0;
     uint64_t prof_full_hash_bytes_ = 0;  // perfil: bytes por los que pasó full_hash (~0,2 ms por MB en la Flip)
     // storage: para enlazarla como storage image (un nivel, sin swizzle, formato con STORAGE_IMAGE).
     VkImageView view(Texture& t, const TextureViewDesc& v, bool attachment, bool storage = false);
@@ -5595,6 +5629,8 @@ void Executor::forget_target_storage(Texture& t) {
 
 void Executor::retire_texture(Texture& t) {
     std::lock_guard lock(g_mutex);
+    astc_waiting_.erase(&t);  // (an encode still away for it is dropped when it's back)
+    t.astc_pending.clear();
     forget_shape_owner(t);
     if (t.storage) {
         auto it = target_by_storage_.find(t.storage);
@@ -5963,6 +5999,7 @@ void Executor::run(const std::vector<const CommandList*>& lists, const std::vect
     read_flags();
     ahead_begin();  // cuanto antes: lo que tarde begin() ya es ventaja para el hilo de las huellas
     begin();
+    apply_astc_results();
     if (flushes && !flushes->empty() && !NVN_FLAG("sin_vaciados")) apply_cpu_flushes(*flushes);
     if (NVN_FLAG("espejos_al_empezar")) preload_mirrors();
     run_lists_ = &lists;  // la mirada adelante de los render passes (scan_pass) recorre lo que queda
@@ -6714,6 +6751,24 @@ bool Executor::ensure_image(Texture& t, VkCommandBuffer cmd) {
     VkFormat format = f->vk;
     VkFormatProperties fp;
     vkGetPhysicalDeviceFormatProperties(c->gpu, format, &fp);
+    // BCn on a GPU that can't sample it (every MediaTek and most Exynos Mali, PowerVR…): without this the image wasn't
+    // made at all and the scene came out dark, fog and glowing parts only (no BC1/BC4/BC5/BC7 albedo, normals or masks).
+    // The image is made unpacked and each level is decoded on the CPU as it's uploaded (bcn.h), or as ASTC 4x4 (astc.h).
+    // <data>/bc_on_cpu does the same on any GPU (to try that path on an Adreno).
+    uint8_t bcn_kind = bcn::kNone;
+    if (bcn::kind_of(format) != bcn::kNone &&
+        (!(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) || NVN_FLAG("bc_on_cpu"))) {
+        bcn_kind = bcn::kind_of(format);
+        static std::set<VkFormat> told;
+        if (told.insert(format).second) NVN_LOG("format %s: the GPU can't sample it, unpacked on the CPU as it's uploaded\n", f->name);
+        format = bcn::decoded_format(format);
+        // As ASTC 4x4 instead: the RGBA8 kinds only (BC4/BC5 are one or two channels and BC6H is HDR). The blocks line
+        // up with the BC ones, 4x4 each.
+        const bool rgba_kind = bcn_kind == bcn::kBC1 || bcn_kind == bcn::kBC2 || bcn_kind == bcn::kBC3 || bcn_kind == bcn::kBC7;
+        if (rgba_kind && astc::wanted())
+            format = format == VK_FORMAT_R8G8B8A8_SRGB ? VK_FORMAT_ASTC_4x4_SRGB_BLOCK : VK_FORMAT_ASTC_4x4_UNORM_BLOCK;
+        vkGetPhysicalDeviceFormatProperties(c->gpu, format, &fp);
+    }
     if (!(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) &&
         !(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT)) {
         NVN_LOG("formato %s sin soporte de imagen en la GPU\n", f->name);
@@ -6783,7 +6838,9 @@ bool Executor::ensure_image(Texture& t, VkCommandBuffer cmd) {
     if (depth && (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT))
         ii.usage |= VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
     t.input_usage = false;
-    if (!depth && (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT)) {
+    // (an unpacked BC texture is only sampled and copied, as the game's is: no attachment usage, so the driver can keep
+    // it compressed in memory, AFBC on Mali)
+    if (!depth && !bcn_kind && (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT)) {
         ii.usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
         // Realimentación (ver input_usage_on_): un pase con ella pone cada adjunto de color también de input attachment,
         // y eso pide el uso en la imagen. Va con el de color (el formato lo admite: basta con que valga de adjunto) en
@@ -6856,6 +6913,9 @@ bool Executor::ensure_image(Texture& t, VkCommandBuffer cmd) {
                 (unsigned long long)(g_texture_gpu_bytes.load() >> 20));
     vkBindImageMemory(c->device, t.image, t.memory.memory, t.memory.offset);
     t.vk_format = format;
+    t.bcn = bcn_kind;
+    t.astc = (format == VK_FORMAT_ASTC_4x4_SRGB_BLOCK || format == VK_FORMAT_ASTC_4x4_UNORM_BLOCK) && bcn_kind != bcn::kNone;
+    t.astc_pending.clear();
     t.aspect = depth ? (VK_IMAGE_ASPECT_DEPTH_BIT | (has_stencil(format) ? VK_IMAGE_ASPECT_STENCIL_BIT : 0))
                      : VK_IMAGE_ASPECT_COLOR_BIT;
     if (format == VK_FORMAT_S8_UINT) t.aspect = VK_IMAGE_ASPECT_STENCIL_BIT;
@@ -7048,14 +7108,23 @@ void Executor::upload(Texture& t) {
                 }
                 slot = print;
             }
-            const bool count_zeros = astc && bpb == 16;
+            // (unpacked BC: a zero block is a valid colour there, not a missing ASTC one)
+            const bool count_zeros = astc && bpb == 16 && !t.bcn;
             // Unswizzled by the GPU: only what's copied to the image as it is
-            const bool gpu_rows = !L.linear && !count_zeros && !subida_v1 && (lv.width_blocks * bpb) % 16 == 0 &&
+            const bool gpu_rows = !L.linear && !t.bcn && !count_zeros && !subida_v1 && (lv.width_blocks * bpb) % 16 == 0 &&
                                   lv.size <= kStagingChunk && linear_size >= 16 && unswizzle_on_gpu();
-            Staging::Alloc a = gpu_rows ? staging_->alloc(linear_size, std::max<VkDeviceSize>(
-                                                                       vk()->props.limits.minStorageBufferOffsetAlignment, 16))
-                                        : staging_->alloc(linear_size, 16);
-            if (!a.data) return;
+            // Unpacked BC (t.bcn): the blocks go to scratch memory first, and what reaches the GPU is the texels
+            // (decode_level, below)
+            static thread_local std::vector<uint8_t> bc_scratch;
+            Staging::Alloc a{};
+            if (t.bcn) {
+                bc_scratch.resize(linear_size);
+                a.data = bc_scratch.data();
+            } else {
+                a = gpu_rows ? staging_->alloc(linear_size, std::max<VkDeviceSize>(vk()->props.limits.minStorageBufferOffsetAlignment, 16))
+                             : staging_->alloc(linear_size, 16);
+                if (!a.data) return;
+            }
             // ASTC: un bloque a cero no lo produce ningún codificador (es inválido: magenta). Un nivel con más del 1%
             // así no está cargado aún (MH Rise crea sus texturas con todos los mips y trae los grandes por streaming);
             // lo muestreado empieza después (Texture::min_level). Los bloques a cero se cuentan al copiarlos, en la
@@ -7100,6 +7169,10 @@ void Executor::upload(Texture& t) {
                 }
             }
             if (count_zeros && zeros * 100 > linear_size / 16) astc_missing = std::max<int>(astc_missing, static_cast<int>(level));
+            if (t.bcn) {
+                if (!decode_level(t, lv, a.data, level, layer, regions)) return;
+                continue;
+            }
             VkBufferImageCopy r{};
             r.bufferOffset = a.offset;
             r.bufferRowLength = lv.width_blocks * L.block_w;
@@ -7129,6 +7202,276 @@ void Executor::upload(Texture& t) {
         vkCmdCopyBufferToImage(cmd_, regions[k].first, t.image, VK_IMAGE_LAYOUT_GENERAL,
                                static_cast<uint32_t>(batch.size()), batch.data());
         k = end;
+    }
+}
+
+// ---- BC textures on GPUs without BC (from the MH Rise port) -----------------------------------------------------------
+
+namespace {
+
+// One void-extent ASTC block (LDR, no extent coordinates): every texel of the 4x4 block is this RGBA8 colour
+inline void void_extent_block(uint8_t* out, const uint8_t rgba[4]) {
+    const uint64_t mode = 0xFFFFFFFFFFFFFDFCull;
+    memcpy(out, &mode, 8);
+    for (int c = 0; c < 4; c++) {
+        const uint16_t v = static_cast<uint16_t>(rgba[c] * 257);
+        memcpy(out + 8 + 2 * c, &v, 2);
+    }
+}
+
+}  // namespace
+
+// A level stored as ASTC 4x4 (Texture::astc): BC1 block for block, BC2/BC3 the same when each block's alpha is one value,
+// the rest from the disk cache or encoded (big levels in the background, with a stand-in meanwhile). false: staging ran
+// out (the upload is tried again, as any other).
+bool Executor::astc_level(Texture& t, const LevelLayout& lv, const uint8_t* blocks, uint32_t level, uint32_t layer,
+                          std::vector<std::pair<VkBuffer, VkBufferImageCopy>>& regions) {
+    const bcn::Kind kind = static_cast<bcn::Kind>(t.bcn);
+    const bool srgb = t.vk_format == VK_FORMAT_ASTC_4x4_SRGB_BLOCK;
+    const size_t block_row = size_t{lv.width_blocks} * bcn::block_bytes(kind);
+    const size_t slice_bc = block_row * lv.height_blocks, slice_astc = size_t{lv.width_blocks} * lv.height_blocks * 16;
+    const size_t count = size_t{lv.width_blocks} * lv.height_blocks;
+    static thread_local std::vector<uint8_t> texels;
+    // (whatever this upload does with the level, an encode still away for it is old now)
+    const size_t slot = size_t{layer} * 16 + level;
+    if (slot < t.astc_pending.size()) t.astc_pending[slot] = 0;
+    if (slice_astc > kStagingChunk) {
+        NVN_LOG("ASTC level of %zu bytes: doesn't fit in staging\n", slice_astc);
+        return true;
+    }
+    for (uint32_t z = 0; z < std::max(lv.depth, 1u); z++) {
+        const uint8_t* slice = blocks + size_t{z} * slice_bc;
+        Staging::Alloc a = staging_->alloc(slice_astc, 16);
+        if (!a.data) return false;
+        if (std::all_of(slice, slice + slice_bc, [](uint8_t b) { return b == 0; })) {
+            // A level the game hasn't filled yet (or plain black): one colour, which ASTC holds as a void-extent block
+            uint8_t texel[16 * 4];
+            bcn::decode(kind, slice, 1, 1, texel, 16, 4, 4);
+            uint8_t block[16];
+            void_extent_block(block, texel);
+            for (size_t b = 0; b < slice_astc; b += 16) memcpy(a.data + b, block, 16);
+            prof_astc_empty_++;
+        } else if (kind == bcn::kBC1) {
+            LoadTimer timer(*this, kLdDeswizzle, slice_astc);
+            astc::from_bc1(slice, a.data, count);
+            prof_astc_direct_++;
+        } else if ((kind == bcn::kBC2 || kind == bcn::kBC3) && astc::from_bc2_bc3(kind == bcn::kBC3, slice, a.data, count)) {
+            prof_astc_direct_++;
+        } else {
+            // The cache key: the BC blocks, their kind, size and colour space, and the encoder's version (1: change it if
+            // the encoder settings change, or old files would be used).
+            uint64_t key = full_hash(slice, slice_bc);
+            key ^= (uint64_t{lv.width} << 40) ^ (uint64_t{lv.height} << 16) ^ (uint64_t{kind} << 8) ^ (srgb ? 0x80 : 0) ^ 1;
+            key *= 0x9E3779B97F4A7C15ull;
+            bool cached;
+            {
+                LoadTimer timer(*this, kLdDeswizzle, slice_astc);
+                cached = astc::load(key, slice_astc, a.data);
+            }
+            const uint32_t w = lv.width_blocks * 4, h = lv.height_blocks * 4;
+            if (cached) {
+                prof_astc_cached_++;
+            } else if (lv.depth <= 1 && size_t{lv.width} * lv.height >= kAstcDeferTexels && !NVN_FLAG("sync_astc")) {
+                // The stand-in now: every block its average colour, from the decoded texels (rows of blocks over the
+                // row pool); the encode goes to the background thread.
+                LoadTimer timer(*this, kLdDeswizzle, size_t{w} * h * 4);
+                texels.resize(size_t{w} * h * 4);
+                const size_t pitch = size_t{w} * 4;
+                const std::function<void(size_t, size_t)> fn = [&](size_t r0, size_t r1) {
+                    for (size_t by = r0; by < r1; by++) {
+                        uint8_t* rows = texels.data() + by * 4 * pitch;
+                        bcn::decode(kind, slice + by * block_row, lv.width_blocks, 1, rows, pitch, w, 4);
+                        for (uint32_t bx = 0; bx < lv.width_blocks; bx++) {
+                            uint32_t sum[4] = {};
+                            for (uint32_t y = 0; y < 4; y++)
+                                for (uint32_t x = 0; x < 4; x++)
+                                    for (int c = 0; c < 4; c++) sum[c] += rows[y * pitch + (bx * 4 + x) * 4 + c];
+                            uint8_t avg[4];
+                            for (int c = 0; c < 4; c++) avg[c] = static_cast<uint8_t>((sum[c] + 8) / 16);
+                            void_extent_block(a.data + (by * lv.width_blocks + bx) * 16, avg);
+                        }
+                    }
+                };
+                if (lv.height_blocks > 4 && !NVN_FLAG("subida_un_hilo")) row_pool().run(lv.height_blocks, std::max<size_t>(1, lv.height_blocks / 8), fn);
+                else fn(0, lv.height_blocks);
+                AstcJob job;
+                job.texture = &t;
+                job.image = t.image;
+                job.key = key | 1;
+                job.cache_key = key;
+                job.level = level;
+                job.layer = layer;
+                job.width = lv.width;
+                job.height = lv.height;
+                job.wb = lv.width_blocks;
+                job.hb = lv.height_blocks;
+                job.kind = static_cast<uint8_t>(kind);
+                job.srgb = srgb;
+                job.blocks.assign(slice, slice + slice_bc);
+                if (t.astc_pending.size() <= slot) t.astc_pending.resize(slot + 1, 0);
+                t.astc_pending[slot] = job.key;
+                defer_astc(std::move(job));
+                prof_astc_deferred_++;
+            } else {
+                LoadTimer timer(*this, kLdDeswizzle, size_t{w} * h * 4);
+                // Whole blocks (the edge ones too: the encoder wants them filled), then the encode
+                texels.resize(size_t{w} * h * 4);
+                bcn::decode(kind, slice, lv.width_blocks, lv.height_blocks, texels.data(), size_t{w} * 4, w, h);
+                if (!astc::encode(texels.data(), w, h, srgb, a.data)) {
+                    // (the encoder didn't start: the average colours, which still beat nothing)
+                    for (uint32_t b = 0; b < count; b++) {
+                        const uint32_t bx = b % lv.width_blocks, by = b / lv.width_blocks;
+                        uint32_t sum[4] = {};
+                        for (uint32_t y = 0; y < 4; y++)
+                            for (uint32_t x = 0; x < 4; x++)
+                                for (int c = 0; c < 4; c++) sum[c] += texels[(size_t{by * 4 + y} * w + bx * 4 + x) * 4 + c];
+                        uint8_t avg[4];
+                        for (int c = 0; c < 4; c++) avg[c] = static_cast<uint8_t>((sum[c] + 8) / 16);
+                        void_extent_block(a.data + size_t{b} * 16, avg);
+                    }
+                } else {
+                    astc::store(key, a.data, slice_astc);
+                    prof_astc_encoded_++;
+                }
+            }
+        }
+        VkBufferImageCopy r{};
+        r.bufferOffset = a.offset;
+        r.bufferRowLength = lv.width_blocks * 4;
+        r.bufferImageHeight = lv.height_blocks * 4;
+        r.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, level, layer, 1};
+        r.imageOffset = {0, 0, static_cast<int32_t>(z)};
+        r.imageExtent = {lv.width, lv.height, 1};
+        regions.emplace_back(a.buffer, r);
+    }
+    return true;
+}
+
+// A level of an unpacked BC texture: `blocks`, already in rows, come out as texels in staging chunks (as many rows as fit
+// in kStagingChunk each), decoded by rows of blocks over the row pool, one copy per chunk.
+bool Executor::decode_level(Texture& t, const LevelLayout& lv, const uint8_t* blocks, uint32_t level, uint32_t layer,
+                            std::vector<std::pair<VkBuffer, VkBufferImageCopy>>& regions) {
+    if (t.astc) return astc_level(t, lv, blocks, level, layer, regions);
+    const bcn::Kind kind = static_cast<bcn::Kind>(t.bcn);
+    const uint32_t bb = bcn::block_bytes(kind), tb = bcn::texel_bytes(kind);
+    const size_t pitch = size_t{lv.width} * tb, block_row = size_t{lv.width_blocks} * bb;
+    const uint32_t per_chunk = static_cast<uint32_t>(std::max<size_t>(1, kStagingChunk / std::max<size_t>(pitch * 4, 1)));
+    LoadTimer timer(*this, kLdDeswizzle, size_t{lv.width} * lv.height * tb);
+    for (uint32_t z = 0; z < std::max(lv.depth, 1u); z++) {
+        const uint8_t* slice = blocks + size_t{z} * lv.height_blocks * block_row;
+        for (uint32_t by = 0; by < lv.height_blocks; by += per_chunk) {
+            const uint32_t hb = std::min(per_chunk, lv.height_blocks - by);
+            const uint32_t rows = std::min(hb * 4, lv.height - std::min(lv.height, by * 4));
+            if (!rows) break;
+            Staging::Alloc a = staging_->alloc(pitch * rows, 16);
+            if (!a.data) return false;
+            const std::function<void(size_t, size_t)> fn = [&](size_t r0, size_t r1) {
+                const uint32_t first = by + static_cast<uint32_t>(r0), n = static_cast<uint32_t>(r1 - r0);
+                const uint32_t y0 = first * 4 - by * 4;
+                bcn::decode(kind, slice + size_t{first} * block_row, lv.width_blocks, n, a.data + y0 * pitch, pitch, lv.width,
+                            rows - y0);
+            };
+            if (hb > 4 && !NVN_FLAG("subida_un_hilo")) row_pool().run(hb, std::max<size_t>(1, hb / 8), fn);
+            else fn(0, hb);
+            VkBufferImageCopy r{};
+            r.bufferOffset = a.offset;
+            r.bufferRowLength = lv.width;
+            r.bufferImageHeight = rows;
+            r.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, level, layer, 1};
+            r.imageOffset = {0, static_cast<int32_t>(by * 4), static_cast<int32_t>(z)};
+            r.imageExtent = {lv.width, rows, 1};
+            regions.emplace_back(a.buffer, r);
+        }
+    }
+    return true;
+}
+
+void Executor::defer_astc(AstcJob job) {
+    astc_waiting_[job.texture]++;
+    {
+        std::lock_guard lock(astc_mutex_);
+        astc_todo_.push_back(std::move(job));
+    }
+    if (!astc_started_) {
+        astc_started_ = true;
+        std::thread([this] { astc_worker(); }).detach();  // lives as long as the process (the executor is global)
+    }
+    astc_cv_.notify_one();
+}
+
+void Executor::astc_worker() {
+    pthread_setname_np(pthread_self(), "AstcEncode");
+    // Below the game's threads: this is catch-up work (the encoder's helper threads inherit it)
+    setpriority(PRIO_PROCESS, static_cast<id_t>(gettid()), 10);
+    std::vector<uint8_t> texels;
+    for (;;) {
+        AstcJob job;
+        {
+            std::unique_lock lock(astc_mutex_);
+            astc_cv_.wait(lock, [&] { return !astc_todo_.empty(); });
+            job = std::move(astc_todo_.front());
+            astc_todo_.pop_front();
+        }
+        const uint32_t w = job.wb * 4, h = job.hb * 4;
+        texels.resize(size_t{w} * h * 4);
+        bcn::decode(static_cast<bcn::Kind>(job.kind), job.blocks.data(), job.wb, job.hb, texels.data(), size_t{w} * 4, w, h);
+        job.astc.resize(size_t{job.wb} * job.hb * 16);
+        job.ok = astc::encode(texels.data(), w, h, job.srgb, job.astc.data());
+        if (job.ok) astc::store(job.cache_key, job.astc.data(), job.astc.size());  // (the next time, a file read)
+        job.blocks = {};
+        std::lock_guard lock(astc_mutex_);
+        astc_done_.push_back(std::move(job));
+    }
+}
+
+// At the start of a submit (no render pass yet): the levels that came back, into their images, for the textures that
+// still have them (same image, same blocks as when they left).
+void Executor::apply_astc_results() {
+    std::deque<AstcJob> done;
+    {
+        std::lock_guard lock(astc_mutex_);
+        if (astc_done_.empty()) return;
+        done.swap(astc_done_);
+    }
+    bool open = false;  // the barrier before the copies, once
+    for (AstcJob& j : done) {
+        auto it = astc_waiting_.find(j.texture);
+        if (it == astc_waiting_.end()) continue;  // retired meanwhile
+        Texture& t = *j.texture;
+        if (--it->second <= 0) astc_waiting_.erase(it);
+        const size_t slot = size_t{j.layer} * 16 + j.level;
+        if (t.image != j.image || slot >= t.astc_pending.size() || t.astc_pending[slot] != j.key) continue;  // old
+        t.astc_pending[slot] = 0;
+        if (!j.ok) continue;  // (keeps its stand-in; the next upload of the level tries again)
+        Staging::Alloc a = staging_->alloc(j.astc.size(), 16);
+        if (!a.data) continue;
+        memcpy(a.data, j.astc.data(), j.astc.size());
+        if (!open) {
+            open = true;
+            VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+            mb.srcAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT;
+            mb.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+            note_gpu_work();
+            vkCmdPipelineBarrier(cmd_, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &mb, 0,
+                                 nullptr, 0, nullptr);
+        }
+        VkBufferImageCopy r{};
+        r.bufferOffset = a.offset;
+        r.bufferRowLength = j.wb * 4;
+        r.bufferImageHeight = j.hb * 4;
+        r.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, j.level, j.layer, 1};
+        r.imageExtent = {j.width, j.height, 1};
+        note_gpu_work();
+        vkCmdCopyBufferToImage(cmd_, a.buffer, t.image, VK_IMAGE_LAYOUT_GENERAL, 1, &r);
+        prof_astc_applied_++;
+    }
+    if (open) {
+        VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+        mb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT;
+        note_gpu_work();
+        vkCmdPipelineBarrier(cmd_, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &mb, 0, nullptr,
+                             0, nullptr);
     }
 }
 
@@ -7471,7 +7814,19 @@ VkImageView Executor::view(Texture& t, const TextureViewDesc& requested, bool at
             if (seen.insert({t.desc.format, v.format}).second)
                 NVN_LOG("vista con otro formato: textura 0x%x vista 0x%x (%dx%d)%s\n", t.desc.format, v.format, t.desc.width,
                         t.desc.height, t.mutable_format ? "" : ", sin MUTABLE: con el formato de la textura");
-            if (t.mutable_format) vi.format = f->vk;
+            if (t.mutable_format) {
+                VkFormat want = f->vk;
+                if (t.astc) {
+                    want = vi.format;  // (stored as ASTC: the image's own format)
+                } else if (t.bcn) {  // (unpacked: a BC view is its unpacked format, when that's as wide per texel)
+                    const VkFormat plain = bcn::decoded_format(want);
+                    want = plain != VK_FORMAT_UNDEFINED &&
+                                   bcn::texel_bytes(bcn::kind_of(want)) == bcn::texel_bytes(static_cast<bcn::Kind>(t.bcn))
+                               ? plain
+                               : vi.format;
+                }
+                vi.format = want;
+            }
         }
     if (storage) {
         // Como imagen: el UNORM de un sRGB, y solo si la GPU admite ese formato en storage (si no, nulo: la de reserva).
@@ -10318,14 +10673,58 @@ bool Executor::apply_texel_writes(Texture& t) {
         const LevelLayout& lv = L.levels[w.level];
         const size_t row = size_t{w.box.width} * bpb, bytes = row * w.box.height * w.box.depth;
         for (uint32_t k = 0; k < w.layers && w.layer + k < std::min(L.layers, t.layers); k++) {
-            Staging::Alloc a = staging_->alloc(bytes, 16);
-            if (!a.data) return true;
+            // Unpacked BC (t.bcn): the blocks to scratch memory and, from there, the texels to staging
+            static thread_local std::vector<uint8_t> bc_scratch;
+            Staging::Alloc a{};
+            if (t.bcn) {
+                bc_scratch.resize(bytes);
+                a.data = bc_scratch.data();
+            } else {
+                a = staging_->alloc(bytes, 16);
+                if (!a.data) return true;
+            }
             const uint8_t* level = t.storage + size_t{w.layer + k} * L.layer_size + lv.offset;
             if (L.linear) {
                 for (uint32_t y = 0; y < w.box.height; y++)
                     memcpy(a.data + y * row, level + size_t{w.box.y + y} * L.stride + size_t{w.box.x} * bpb, row);
             } else {
                 deswizzle_region(lv, bpb, w.box, level, a.data, row, row * w.box.height);
+            }
+            if (t.bcn) {
+                const bcn::Kind kind = static_cast<bcn::Kind>(t.bcn);
+                const uint32_t tw = w.box.width * 4, th = w.box.height * 4;
+                const uint32_t x0 = w.box.x * 4, y0 = w.box.y * 4;
+                const uint32_t cw = std::min(tw, lv.width - std::min(lv.width, x0)), ch = std::min(th, lv.height - std::min(lv.height, y0));
+                if (!cw || !ch) continue;
+                static thread_local std::vector<uint8_t> texels;
+                for (uint32_t z = 0; z < std::max(w.box.depth, 1u); z++) {
+                    const uint8_t* src = a.data + size_t{z} * row * w.box.height;
+                    Staging::Alloc d{};
+                    VkBufferImageCopy r{};
+                    if (t.astc) {  // the box's blocks decoded and encoded again (no cache: these are small and change)
+                        d = staging_->alloc(size_t{w.box.width} * w.box.height * 16, 16);
+                        if (!d.data) return true;
+                        texels.resize(size_t{tw} * th * 4);
+                        bcn::decode(kind, src, w.box.width, w.box.height, texels.data(), size_t{tw} * 4, tw, th);
+                        if (!astc::encode(texels.data(), tw, th, t.vk_format == VK_FORMAT_ASTC_4x4_SRGB_BLOCK, d.data)) continue;
+                        r.bufferRowLength = tw;
+                        r.bufferImageHeight = th;
+                    } else {
+                        const uint32_t tb = bcn::texel_bytes(kind);
+                        d = staging_->alloc(size_t{cw} * ch * tb, 16);
+                        if (!d.data) return true;
+                        bcn::decode(kind, src, w.box.width, w.box.height, d.data, size_t{cw} * tb, cw, ch);
+                        r.bufferRowLength = cw;
+                        r.bufferImageHeight = ch;
+                    }
+                    r.bufferOffset = d.offset;
+                    r.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, w.level, w.layer + k, 1};
+                    r.imageOffset = {static_cast<int32_t>(x0), static_cast<int32_t>(y0), static_cast<int32_t>(w.box.z + z)};
+                    r.imageExtent = {cw, ch, 1};
+                    note_gpu_work();
+                    vkCmdCopyBufferToImage(cmd_, d.buffer, t.image, VK_IMAGE_LAYOUT_GENERAL, 1, &r);
+                }
+                continue;
             }
             VkBufferImageCopy r{};
             r.bufferOffset = a.offset;
@@ -17577,6 +17976,12 @@ void Executor::profile_frame() {
             (unsigned long long)prof_reads_[4], (unsigned long long)prof_reads_[5], gpu_written_ranges_.size());
     NVN_LOG("perfil compute: %llu lecturas solo parcialmente dentro; texturas subidas: %llu MB\n", (unsigned long long)prof_partial_,
             (unsigned long long)(prof_texture_bytes_ >> 20));
+    if (prof_astc_encoded_ || prof_astc_cached_ || prof_astc_empty_ || prof_astc_direct_ || prof_astc_deferred_ || prof_astc_applied_)
+        NVN_LOG("ASTC levels: %llu encoded in the submit, %llu from the cache, %llu one colour, %llu converted directly, "
+                "%llu sent to the background, %llu back from it\n",
+                (unsigned long long)prof_astc_encoded_, (unsigned long long)prof_astc_cached_, (unsigned long long)prof_astc_empty_,
+                (unsigned long long)prof_astc_direct_, (unsigned long long)prof_astc_deferred_, (unsigned long long)prof_astc_applied_);
+    prof_astc_encoded_ = prof_astc_cached_ = prof_astc_empty_ = prof_astc_direct_ = prof_astc_deferred_ = prof_astc_applied_ = 0;
     NVN_LOG("perfil texturas: %.2f niveles por frame subidos por escrituras exactas (WriteTexels o páginas vigiladas), %llu que la "
             "huella muestreada no veía; %.2f MB/frame por la huella entera; %llu texturas vigiladas desde el arranque\n",
             prof_forced_levels_ / double(period), (unsigned long long)prof_forced_unseen_,
