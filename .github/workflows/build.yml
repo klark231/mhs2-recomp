@@ -25,6 +25,8 @@ jobs:
           "$SDKM" "ndk;28.2.13676358" "build-tools;35.0.0" "platforms;android-33" > /dev/null
       - name: Third-party sources
         run: bash tools/setup.sh
+      - name: Runtime compute shaders
+        run: bash tools/shaders.sh
       # A push to a branch: the same optimized, release-signed APKs as a tag's release (they install over it), as this
       # run's artifact instead of a release, to try a change before tagging it. Without the signing secrets only a pull
       # request from a fork builds (debug); a push fails rather than hand over an unsigned APK.

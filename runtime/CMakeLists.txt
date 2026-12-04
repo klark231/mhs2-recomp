@@ -12,6 +12,13 @@ if(CMAKE_BUILD_TYPE STREQUAL "Release")
   add_link_options(-Wl,--gc-sections -Wl,--icf=safe -s)
 endif()
 
+set(EXTERNAL ${CMAKE_CURRENT_LIST_DIR}/external)
+if(NOT CMAKE_ANDROID_ARCH_ABI)
+  set(CMAKE_ANDROID_ARCH_ABI ${ANDROID_ABI})
+endif()
+# libadrenotools (BSD-2, external/, from MH Rise's port): a GPU driver of the player's own for an Adreno (nvn/driver.cpp)
+add_subdirectory(${EXTERNAL}/libadrenotools adrenotools)
+
 # libnnsdk.so: nuestra reimplementación del SDK de Nintendo. Todo símbolo que
 # define se enlaza al juego con prioridad sobre bionic y sobre los stubs.
 add_library(nnsdk SHARED
@@ -53,6 +60,7 @@ add_library(nnsdk SHARED
   src/nnsdk/nvn/queue.cpp
   src/nnsdk/nvn/texture.cpp
   src/nnsdk/nvn/vk.cpp
+  src/nnsdk/nvn/driver.cpp
   src/nnsdk/nvn/window.cpp
   src/nnsdk/nvn/scene_resolution.cpp
   src/nnsdk/nvn/hud.cpp
@@ -108,7 +116,13 @@ endforeach()
 set(OPUS_PRESUME_NEON ON CACHE BOOL "" FORCE)  # arm64: NEON siempre, sin detección en tiempo de ejecución
 add_subdirectory(${OPUS_DIR} ${CMAKE_CURRENT_BINARY_DIR}/opus EXCLUDE_FROM_ALL)
 target_link_libraries(nnsdk PRIVATE opus)
-target_link_libraries(nnsdk PRIVATE vulkan android mediandk aaudio z jnigraphics)
+# Vulkan por punteros (volk, desde nvn/vk.h; como en MH Rise): sin enlazar libvulkan.so, para que el driver pueda ser el
+# del sistema o uno del usuario cargado con libadrenotools (nvn/driver.cpp). Las librerías de hooks de libadrenotools
+# (libhook_impl.so, libmain_hook.so, libfile_redirect_hook.so, libgsl_alloc_hook.so) van en la APK junto a libnnsdk.so.
+target_sources(nnsdk PRIVATE ${EXTERNAL}/volk/volk.c)
+target_include_directories(nnsdk PRIVATE ${EXTERNAL}/volk)
+target_compile_definitions(nnsdk PRIVATE VK_NO_PROTOTYPES VK_USE_PLATFORM_ANDROID_KHR)
+target_link_libraries(nnsdk PRIVATE adrenotools android mediandk aaudio z jnigraphics dl)
 # Su libc++ estática no se exporta: el juego debe usar una sola copia de libc++abi (la del loader).
 target_link_options(nnsdk PRIVATE -Wl,--exclude-libs,ALL)
 
@@ -137,5 +151,5 @@ target_link_libraries(nier_loader PRIVATE loader_core dl)
 set(GLUE ${ANDROID_NDK}/sources/android/native_app_glue)
 add_library(nier SHARED src/loader/android_main.cpp ${GLUE}/android_native_app_glue.c)
 target_include_directories(nier PRIVATE ${GLUE})
-target_link_libraries(nier PRIVATE loader_core android log dl)
+target_link_libraries(nier PRIVATE loader_core adrenotools android log dl)
 target_link_options(nier PRIVATE -u ANativeActivity_onCreate)

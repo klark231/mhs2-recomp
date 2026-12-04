@@ -1,8 +1,11 @@
 #pragma once
 // Contexto Vulkan único detrás de NVN: instancia, GPU, dispositivo y cola gráfica.
 
+#ifndef VK_USE_PLATFORM_ANDROID_KHR
 #define VK_USE_PLATFORM_ANDROID_KHR
-#include <vulkan/vulkan.h>
+#endif
+// Las vk* son los punteros de volk (CMake pone VK_NO_PROTOTYPES): el driver del sistema o uno del usuario (driver.h).
+#include <volk.h>
 
 namespace nvn {
 

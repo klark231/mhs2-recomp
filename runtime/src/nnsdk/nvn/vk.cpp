@@ -1,5 +1,6 @@
 #include "nnsdk/nvn/vk.h"
 
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <cstring>
@@ -7,6 +8,8 @@
 #include <mutex>
 #include <vector>
 
+#include "nnsdk/ini.h"
+#include "nnsdk/nvn/driver.h"
 #include "nnsdk/nvn/nvn.h"
 
 namespace nvn {
@@ -90,7 +93,30 @@ void probe_limits(VkContext& c) {
     for (VkDeviceMemory m : mems) vkFreeMemory(c.device, m, nullptr);
 }
 
-bool create(VkContext& c) {
+// Driver environment (Settings → Driver → Driver environment, from MH Rise's port): set before the driver loads. Mesa's
+// drivers (Turnip) read their debug settings from the environment when the Vulkan instance is created
+// (TU_DEBUG=sysmem,nolrz,noubwc, FD_DEV_FEATURES=…), and keep compiled shaders on disk in $HOME/.cache or
+// $XDG_CACHE_HOME, which an Android app doesn't have: the app's own files folder instead (a MESA_SHADER_CACHE_DIR of the
+// user's own wins).
+void driver_environment() {
+    if (const char* home = getenv("NIER_INTERNO"); home && *home && !getenv("MESA_SHADER_CACHE_DIR")) {
+        const std::string dir = std::string(home) + "/mesa_cache";
+        mkdir(dir.c_str(), 0700);
+        setenv("MESA_SHADER_CACHE_DIR", dir.c_str(), 0);
+        setenv("MESA_GLSL_CACHE_DIR", dir.c_str(), 0);  // (older Mesa's name for it)
+        NVN_LOG("driver environment: MESA_SHADER_CACHE_DIR=%s\n", dir.c_str());
+    }
+    // "env.NAME = value" lines of mhs2.ini
+    for (const auto& [key, value] : nnsdk::ini::read()) {
+        if (key.compare(0, 4, "env.") != 0 || key.size() == 4) continue;
+        setenv(key.c_str() + 4, value.c_str(), 1);
+        NVN_LOG("driver environment: %s=%s\n", key.c_str() + 4, value.c_str());
+    }
+}
+
+bool create(VkContext& c, bool system_driver) {
+    driver_environment();
+    if (!driver::load(system_driver)) return false;
     VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
     app.pApplicationName = "MH Stories 2 port";
     app.apiVersion = VK_API_VERSION_1_1;
@@ -103,6 +129,7 @@ bool create(VkContext& c) {
         NVN_LOG("vkCreateInstance: %s\n", vk_result_name(r));
         return false;
     }
+    driver::load_instance(c.instance);
 
     uint32_t count = 0;
     vkEnumeratePhysicalDevices(c.instance, &count, nullptr);
@@ -321,6 +348,7 @@ bool create(VkContext& c) {
         return false;
     }
     vkGetDeviceQueue(c.device, c.queue_family, 0, &c.queue);
+    driver::check();
     c.shader_float16 = float16.shaderFloat16;
     if (draw_indirect_count) {
         c.draw_indexed_indirect_count = reinterpret_cast<PFN_vkCmdDrawIndexedIndirectCountKHR>(
@@ -337,7 +365,16 @@ VkContext* vk() {
     static VkContext context;
     static bool ok = false;
     static std::once_flag once;
-    std::call_once(once, [] { ok = create(context); });
+    std::call_once(once, [] {
+        ok = create(context, false);
+        if (!ok && driver::custom()) {  // con el driver del usuario no arrancó: el del sistema, en este mismo arranque
+            driver::give_up("could not create the instance, GPU or device");
+            if (context.device) vkDestroyDevice(context.device, nullptr);
+            if (context.instance) vkDestroyInstance(context.instance, nullptr);
+            context = VkContext{};
+            ok = create(context, true);
+        }
+    });
     return ok ? &context : nullptr;
 }
 

@@ -58,6 +58,8 @@ for so in libnier.so libnnsdk.so; do
   cmp -s "$BUILD/$so" "$STAGE/lib/arm64-v8a/$so" ||
     { echo "$so was not copied correctly: free some disk space and try again" >&2; exit 1; }
 done
+# libadrenotools' hooks (a GPU driver of the player's own, runtime/src/nnsdk/nvn/driver.h): they must be in nativeLibraryDir.
+cp $(find "$BUILD/adrenotools" -name 'lib*hook*.so') "$STAGE/lib/arm64-v8a/"
 "$BT/aapt2" compile --dir "$ROOT/android/res" -o "$STAGE/res.zip"
 MANIFEST="$ROOT/android/AndroidManifest.xml" RENAME=()
 if [ -n "$PACKAGE" ]; then

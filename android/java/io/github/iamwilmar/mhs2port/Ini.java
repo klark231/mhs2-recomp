@@ -5,7 +5,9 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 // <data>/mhs2.ini: the app's own choices (how the touch controls are drawn, the cutout...), one "name = value" per line.
@@ -108,5 +110,24 @@ final class Ini {
         } catch (IOException ignored) {
             // (storage refused: the row shows the old value next time)
         }
+    }
+
+    // The driver's environment ("env.NAME = value" lines, set before the GPU driver loads: runtime/src/nnsdk/nvn/vk.cpp)
+    List<String> env() {
+        load();
+        List<String> out = new ArrayList<>();
+        for (Map.Entry<String, String> e : values.entrySet())
+            if (e.getKey().startsWith("env.")) out.add(e.getKey().substring(4) + "=" + e.getValue());
+        return out;
+    }
+
+    void setEnv(List<String> list) {
+        load();
+        values.keySet().removeIf(k -> k.startsWith("env."));
+        for (String l : list) {
+            int eq = l.indexOf('=');
+            if (eq > 0) values.put("env." + l.substring(0, eq).trim(), l.substring(eq + 1).trim());
+        }
+        save();
     }
 }

@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "nnsdk/nvn/commands.h"
+#include "nnsdk/nvn/driver.h"
 #include "nnsdk/nvn/flags.h"
 #include "nnsdk/nvn/hud.h"
 #include "nnsdk/nvn/lsfg/framegen.h"
@@ -1562,67 +1563,25 @@ void follow_native_window(nvn::Window& w) {
     state->done.store(serial, std::memory_order_release);
 }
 
-void nvn::present(Window& w, int index) {
+namespace {
+// DEPURACIÓN (<datos>/diag_syncs): en qué se va el tiempo de presentar (ritmo, fence del hueco, adquirir, grabar y enviar,
+// vkQueuePresentKHR, resto), media de 120 frames. (Con la presentación asíncrona, las partes de show en su hilo.)
+int64_t g_diag_ns[6], g_diag_drain_ns = 0;
+
+// The picture on screen: frame generation's picture, then the real one (blit to a swapchain image and present). From
+// nvn::present after the pacing, or with asynchronous presentation on the Presenter thread (AsyncPresenter).
+void show(nvn::Window& w, nvn::Texture* t, int index) {
+    using namespace nvn;
     VkContext* c = vk();
-    if (!c || index < 0 || index >= static_cast<int>(w.textures.size())) return;
     std::lock_guard present_lock(g_present_mutex);
-    // DEPURACIÓN (<datos>/diag_syncs): en qué se va el tiempo de presentar (ritmo, fence del hueco, adquirir, grabar y enviar,
-    // vkQueuePresentKHR, resto), media de 120 frames.
-    static int64_t diag_ns[6], diag_drain_ns = 0;
-    static int diag_frames = 0;
+    if (!w.swapchain) return;
     auto diag_last = std::chrono::steady_clock::now();
     auto diag_mark = [&](int k) {
         const auto now = std::chrono::steady_clock::now();
-        diag_ns[k] += (now - diag_last).count();
+        g_diag_ns[k] += (now - diag_last).count();
         diag_last = now;
     };
-    follow_native_window(w);
-    Texture* t = g_textures.get(w.textures[index]);
-    // Intervalo de presentación de NVN (NieR pide 2: 30 fps, como en la Switch). FIFO solo garantiza
-    // uno por vsync, así que el resto lo pone este ritmo. El reloj del juego mide tiempo real (pasos de 1/60 s,
-    // entre 1 y 2 por frame): a 60 va a su velocidad, y por debajo de 30 a cámara lenta (eso es NieR; MH Rise mide su
-    // paso, ver GameClock). Con <datos>/60fps se fuerza el intervalo 1 (y, en MH Rise, MaxFps 60). Sin el lock del
-    // ejecutor: dormido con él, los hilos del juego que esperaban un sync se quedaban parados hasta 33 ms.
-    {
-        using clock = std::chrono::steady_clock;
-        static clock::time_point next = clock::now();
-        static int64_t logged_period = 0;
-        // FPS limit (Settings → Graphics, live): <datos>/fps_20, fps_25, fps_40, fps_45 or 60fps; none: 30.
-        const int cap = NVN_FLAG("60fps") ? 60 : NVN_FLAG("fps_45") ? 45 : NVN_FLAG("fps_40") ? 40
-                        : NVN_FLAG("fps_25") ? 25 : NVN_FLAG("fps_20") ? 20 : 0;
-        const bool fps60 = cap == 60;
-        game_max_fps(fps60);
-        // MH Stories 2 pide intervalo 1 en todas partes, pero en el pueblo la GPU no baja de ~20 ms (44-48 fps, a
-        // tirones): fijo a 30 (intervalo 2), como en la consola (con LSFG, 30 reales + 30 generados, no convenció). MT mide
-        // su paso (mDeltaTime), así que a 30 va a su velocidad, y a cualquier otro límite también: con uno del menú el
-        // frame dura 1/límite (presentando a intervalo 1; FIFO pone uno por vsync y este ritmo el resto). Las cargas (3)
-        // siguen como las pide salvo con 60fps, como antes.
-        const bool capped = cap != 0 && (fps60 || w.present_interval < 3);
-        const int interval = capped ? 1 : std::max(w.present_interval, 2);
-        set_present_interval(interval);
-        const int64_t period_ns = capped ? 1'000'000'000LL / cap : 16'666'667LL * interval;
-        dynamic_resolution(static_cast<int>((period_ns + 8'333'333) / 16'666'667));
-        scene_resolution(period_ns);
-        xc3_resolution();
-        if (period_ns != logged_period) {
-            NVN_LOG("ritmo de presentación: %.1f ms por frame (%.0f fps)%s\n", period_ns / 1e6, 1e9 / period_ns,
-                    capped ? " (límite del menú)" : w.present_interval <= 1 ? " (fijo a 30; el juego pide 1)" : "");
-            logged_period = period_ns;
-        }
-        const auto period = std::chrono::nanoseconds(period_ns);
-        // Con frames de más de 20 ms se despierta 2 ms antes (FIFO pone el resto). A 60, en `next`: un frame de menos de
-        // 16,7 ms le cuenta al juego como uno entero y lo aceleraría un poco.
-        const auto early = std::chrono::milliseconds(period_ns > 20'000'000 ? 2 : 0);
-        auto now = clock::now();
-        if (now < next - early) std::this_thread::sleep_until(next - early);
-        next = std::max(next + period, clock::now() + period / 2);
-    }
-    diag_mark(0);
-    if (!w.swapchain) {  // sin ventana (en segundo plano): el juego sigue a su ritmo, sin presentar
-        std::lock_guard executor_lock(executor_mutex());
-        next_frame();
-        return;
-    }
+    int64_t& diag_drain_ns = g_diag_drain_ns;
     hud::real_frame(std::chrono::duration_cast<std::chrono::nanoseconds>(
         std::chrono::steady_clock::now().time_since_epoch()).count());
     // La presentación anterior, si sigue en su hilo (PresentThread): fuera antes de tocar el swapchain.
@@ -1768,10 +1727,128 @@ void nvn::present(Window& w, int index) {
         nnsdk::frame_presented();
     }
     diag_mark(4);
-    executor_lock.lock();  // el frame del ejecutor y sus volcados
-    debug_dump_frame(t);
-    next_frame();
-    executor_lock.unlock();
+}
+
+// Asynchronous presentation (Settings → Performance, async_present; from MH Rise, Eden's option of the same name):
+// nvn::present hands the frame to this thread after its pacing and goes on with the next frame while this one waits for
+// the swapchain slot and image, blits and presents. One frame at most: present waits for the last one before it paces the
+// next (and before the window can be remade), so the game's window texture is never drawn over before its blit is queued.
+struct AsyncPresenter {
+    std::mutex m;
+    std::condition_variable cv;
+    nvn::Window* window = nullptr;
+    nvn::Texture* texture = nullptr;
+    int index = 0;
+    bool busy = false, started = false;
+
+    void wait_idle() {
+        std::unique_lock lock(m);
+        cv.wait(lock, [&] { return !busy; });
+    }
+    void post(nvn::Window& w, nvn::Texture* t, int i) {
+        std::lock_guard lock(m);
+        if (!started) {
+            started = true;
+            std::thread([this] { loop(); }).detach();  // (lives as long as the process)
+        }
+        window = &w;
+        texture = t;
+        index = i;
+        busy = true;
+        cv.notify_all();
+    }
+    void loop() {
+        pthread_setname_np(pthread_self(), "Presenter");
+        nvn::pin_critical_thread();
+        std::unique_lock lock(m);
+        for (;;) {
+            cv.wait(lock, [&] { return window != nullptr; });
+            nvn::Window* w = std::exchange(window, nullptr);
+            nvn::Texture* t = texture;
+            const int i = index;
+            lock.unlock();
+            show(*w, t, i);
+            lock.lock();
+            busy = false;
+            cv.notify_all();
+        }
+    }
+};
+AsyncPresenter g_presenter_thread;
+}  // namespace
+
+void nvn::present(Window& w, int index) {
+    VkContext* c = vk();
+    if (!c || index < 0 || index >= static_cast<int>(w.textures.size())) return;
+    g_presenter_thread.wait_idle();  // (the last frame's present, with asynchronous presentation: done first)
+    static int diag_frames = 0;
+    auto diag_last = std::chrono::steady_clock::now();
+    auto diag_mark = [&](int k) {
+        const auto now = std::chrono::steady_clock::now();
+        g_diag_ns[k] += (now - diag_last).count();
+        diag_last = now;
+    };
+    Texture* t = nullptr;
+    {
+        std::lock_guard present_lock(g_present_mutex);
+        follow_native_window(w);
+        t = g_textures.get(w.textures[index]);
+    }
+    // Intervalo de presentación de NVN (NieR pide 2: 30 fps, como en la Switch). FIFO solo garantiza
+    // uno por vsync, así que el resto lo pone este ritmo. El reloj del juego mide tiempo real (pasos de 1/60 s,
+    // entre 1 y 2 por frame): a 60 va a su velocidad, y por debajo de 30 a cámara lenta (eso es NieR; MH Rise mide su
+    // paso, ver GameClock). Con <datos>/60fps se fuerza el intervalo 1 (y, en MH Rise, MaxFps 60). Sin el lock del
+    // ejecutor: dormido con él, los hilos del juego que esperaban un sync se quedaban parados hasta 33 ms.
+    {
+        using clock = std::chrono::steady_clock;
+        static clock::time_point next = clock::now();
+        static int64_t logged_period = 0;
+        // FPS limit (Settings → Graphics, live): <datos>/fps_20, fps_25, fps_40, fps_45 or 60fps; none: 30.
+        const int cap = NVN_FLAG("60fps") ? 60 : NVN_FLAG("fps_45") ? 45 : NVN_FLAG("fps_40") ? 40
+                        : NVN_FLAG("fps_25") ? 25 : NVN_FLAG("fps_20") ? 20 : 0;
+        const bool fps60 = cap == 60;
+        game_max_fps(fps60);
+        // MH Stories 2 pide intervalo 1 en todas partes, pero en el pueblo la GPU no baja de ~20 ms (44-48 fps, a
+        // tirones): fijo a 30 (intervalo 2), como en la consola (con LSFG, 30 reales + 30 generados, no convenció). MT mide
+        // su paso (mDeltaTime), así que a 30 va a su velocidad, y a cualquier otro límite también: con uno del menú el
+        // frame dura 1/límite (presentando a intervalo 1; FIFO pone uno por vsync y este ritmo el resto). Las cargas (3)
+        // siguen como las pide salvo con 60fps, como antes.
+        const bool capped = cap != 0 && (fps60 || w.present_interval < 3);
+        const int interval = capped ? 1 : std::max(w.present_interval, 2);
+        set_present_interval(interval);
+        const int64_t period_ns = capped ? 1'000'000'000LL / cap : 16'666'667LL * interval;
+        dynamic_resolution(static_cast<int>((period_ns + 8'333'333) / 16'666'667));
+        scene_resolution(period_ns);
+        xc3_resolution();
+        if (period_ns != logged_period) {
+            NVN_LOG("ritmo de presentación: %.1f ms por frame (%.0f fps)%s\n", period_ns / 1e6, 1e9 / period_ns,
+                    capped ? " (límite del menú)" : w.present_interval <= 1 ? " (fijo a 30; el juego pide 1)" : "");
+            logged_period = period_ns;
+        }
+        const auto period = std::chrono::nanoseconds(period_ns);
+        // Con frames de más de 20 ms se despierta 2 ms antes (FIFO pone el resto). A 60, en `next`: un frame de menos de
+        // 16,7 ms le cuenta al juego como uno entero y lo aceleraría un poco.
+        const auto early = std::chrono::milliseconds(period_ns > 20'000'000 ? 2 : 0);
+        auto now = clock::now();
+        if (now < next - early) std::this_thread::sleep_until(next - early);
+        next = std::max(next + period, clock::now() + period / 2);
+    }
+    diag_mark(0);
+    if (!w.swapchain) {  // sin ventana (en segundo plano): el juego sigue a su ritmo, sin presentar
+        std::lock_guard executor_lock(executor_mutex());
+        next_frame();
+        return;
+    }
+    if (NVN_FLAG("async_present")) {
+        g_presenter_thread.post(w, t, index);
+    } else {
+        show(w, t, index);
+    }
+    {
+        std::lock_guard executor_lock(executor_mutex());  // el frame del ejecutor y sus volcados
+        debug_dump_frame(t);
+        next_frame();
+    }
     diag_mark(5);
     if (++diag_frames == 120) {
         int64_t thread_fence = 0, thread_present = 0;
@@ -1780,14 +1857,15 @@ void nvn::present(Window& w, int index) {
             NVN_LOG("[sync] presentar, por frame: ritmo %.2f ms, esperar a la presentación anterior %.2f, eso más el fence del "
                     "hueco %.2f, adquirir %.2f, grabar y enviar %.2f, vkQueuePresentKHR o pasarla a su hilo %.2f, volcados y "
                     "perfil %.2f; en su hilo: fence del blit %.2f, vkQueuePresentKHR %.2f\n",
-                    diag_ns[0] / 120e6, diag_drain_ns / 120e6, diag_ns[1] / 120e6, diag_ns[2] / 120e6, diag_ns[3] / 120e6,
-                    diag_ns[4] / 120e6, diag_ns[5] / 120e6, thread_fence / 120e6, thread_present / 120e6);
-        diag_drain_ns = 0;
-        memset(diag_ns, 0, sizeof diag_ns);
+                    g_diag_ns[0] / 120e6, g_diag_drain_ns / 120e6, g_diag_ns[1] / 120e6, g_diag_ns[2] / 120e6, g_diag_ns[3] / 120e6,
+                    g_diag_ns[4] / 120e6, g_diag_ns[5] / 120e6, thread_fence / 120e6, thread_present / 120e6);
+        g_diag_drain_ns = 0;
+        memset(g_diag_ns, 0, sizeof g_diag_ns);
         diag_frames = 0;
     }
 
     w.presented++;
+    if (w.presented == 60) driver::works();  // (un driver del usuario que ya ha dibujado: se queda elegido)
     log_pace(w);
     // Rendimiento: frames por segundo cada ~5 s.
     static auto window_start = std::chrono::steady_clock::now();

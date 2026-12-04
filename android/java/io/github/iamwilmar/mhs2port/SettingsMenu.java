@@ -310,6 +310,7 @@ final class SettingsMenu {
     }
 
     private void buildGraphics() {
+        buildDriver();
         header(tr("Shadows", "阴影"));
         flag(tr("Shadows", "阴影"),
                 tr("Those of the characters, monsters and scenery. Off, the shadow map isn't drawn: less work for a weak "
@@ -347,6 +348,140 @@ final class SettingsMenu {
                         + "default; 4x is a little lighter; off is the console's look. For new textures: reopen the game to see "
                         + "it everywhere.", "各向异性过滤让倾斜视角下的地面和墙面纹理保持清晰。16x 为默认；4x 略轻；关闭为主机原画面。对新加载的纹理生效，重启游戏后全部生效。"),
                 new String[] {"16x", "4x", tr("Off", "关")}, new String[] {null, "af_4x", "sin_af"});
+    }
+
+    // ---- GPU driver (Drivers, DriverActivity; runtime/src/nnsdk/nvn/driver.cpp, from MH Rise's port) ----------------------
+
+    private static String sessionDriver;  // the driver the game started with (it can't change until the next start)
+    private static boolean sessionDriverRead;
+
+    private void buildDriver() {
+        if (!sessionDriverRead) {
+            sessionDriverRead = true;
+            sessionDriver = Drivers.chosen(activity);
+        }
+        String failed = Drivers.takeFailure(activity);
+        if (failed != null) note(tr("The last driver didn't work (", "上次选择的驱动加载失败（") + failed + tr("): the system's is in use.", "），当前使用系统驱动。"));
+        header(tr("GPU driver", "GPU 驱动"));
+        note(tr("The phone's own driver, or one you add from a .zip (meta.json and the .so, as for AdrenoTools: Turnip and "
+                + "the like). Adreno (Snapdragon) only, at your own risk. A change takes effect the next time the game "
+                + "starts; if the game can't draw with the new one, it goes back to the system's by itself.", "使用系统驱动，或从包含 meta.json 和 .so 文件的 AdrenoTools 驱动压缩包导入 Turnip 等驱动。自定义驱动仅支持 Adreno，风险自负。下次启动生效；若无法绘制，将自动恢复系统驱动。"));
+        java.util.List<Drivers.Driver> drivers = Drivers.list(activity);
+        String chosen = Drivers.chosen(activity);
+        String[] names = new String[drivers.size() + 1];
+        names[0] = tr("System driver", "系统驱动");
+        int current = 0;
+        for (int i = 0; i < drivers.size(); i++) {
+            Drivers.Driver d = drivers.get(i);
+            names[i + 1] = d.name + (d.detail.isEmpty() ? "" : " (" + d.detail + ")");
+            if (d.dir.getName().equals(chosen)) current = i + 1;
+        }
+        final int now = current;
+        row(tr("Driver in use", "使用的驱动"), names[now], tr("The one the game uses from its next start.", "下次启动游戏时加载此驱动。"),
+                x -> dropDown(tr("Driver in use", "使用的驱动"), names, now, v -> {
+                    try {
+                        Drivers.choose(activity, v == 0 ? null : drivers.get(v - 1).dir);
+                    } catch (java.io.IOException e) {
+                        android.widget.Toast.makeText(activity, tr("Couldn't save it: ", "保存失败：") + e.getMessage(),
+                                android.widget.Toast.LENGTH_LONG).show();
+                    }
+                    build();
+                }), false);
+        action(tr("Add or remove drivers", "添加或移除驱动"),
+                tr("Opens the driver list: add a driver's zip, pick one, delete one.", "打开驱动列表：添加驱动压缩包、选择或删除驱动。"), () -> {
+                    dialog.dismiss();
+                    activity.startActivity(new android.content.Intent(activity, DriverActivity.class)
+                            .putExtra(DriverActivity.FROM_GAME, true));
+                });
+        boolean changed = chosen == null ? sessionDriver != null : !chosen.equals(sessionDriver);
+        if (changed) {
+            note(tr("The game keeps the driver it started with. Close it and open the app again to use the new one.", "本次游戏仍在使用启动时的驱动。重启应用可使用新选择的驱动。"));
+            action(tr("Close the game", "关闭游戏"), tr("Closes the app now, so the next start uses the chosen driver.", "关闭应用，下次启动时使用所选驱动。"), () -> {
+                activity.finishAffinity();
+                android.os.Process.killProcess(android.os.Process.myPid());
+            });
+        }
+
+        header(tr("Driver environment", "驱动环境变量"));
+        note(tr("Settings for the GPU driver itself, as NAME=value, set before it starts (on the next start). Mesa's drivers "
+                + "read them: Turnip (TU_DEBUG, FD_DEV_FEATURES). The phone's own drivers ignore them.",
+                "按 NAME=value 格式设置，下次驱动启动前生效。Mesa 驱动（Turnip）支持 TU_DEBUG、FD_DEV_FEATURES 等变量，设备原厂驱动会忽略。"));
+        if (turnip(activity)) {  // (Turnip's own variables, only while a Turnip driver is the one chosen)
+            envToken(tr("Turnip: no LRZ", "Turnip：禁用 LRZ"), tr("TU_DEBUG=nolrz. Turns off Turnip's low-resolution depth test, which culls whole "
+                    + "blocks of the screen. Try it if blocks of the picture flash black.", "TU_DEBUG=nolrz。关闭按块剔除的低分辨率深度测试，可用于排查画面局部黑闪。"), "TU_DEBUG", "nolrz");
+            envToken(tr("Turnip: system memory rendering", "Turnip：系统内存渲染"), tr("TU_DEBUG=sysmem. Draws straight to memory instead of in the "
+                    + "GPU's on-chip tiles. Slower; for flicker or flashing on new Adreno GPUs.", "TU_DEBUG=sysmem。直接渲染到系统内存，通常较慢，可用于排查新款 Adreno 上的闪烁。"), "TU_DEBUG", "sysmem");
+            envToken(tr("Turnip: no UBWC", "Turnip：禁用 UBWC"), tr("TU_DEBUG=noubwc. No compression on any image.", "TU_DEBUG=noubwc。关闭所有图像的 UBWC 压缩。"), "TU_DEBUG", "noubwc");
+            envToken(tr("Turnip: UBWC flag hint", "Turnip：UBWC 标志提示"), tr("FD_DEV_FEATURES=enable_tp_ubwc_flag_hint=1. Reported to stop screen "
+                    + "flicker with some Adreno 8xx Turnip builds.", "FD_DEV_FEATURES=enable_tp_ubwc_flag_hint=1。部分 Adreno 8xx 的 Turnip 版本可借此消除闪烁。"), "FD_DEV_FEATURES", "enable_tp_ubwc_flag_hint=1");
+        } else {
+            note(tr("Turnip's switches show here while a Turnip driver is chosen.", "选择 Turnip 驱动后，此处会显示它的选项。"));
+        }
+        java.util.List<String> env = ini.env();
+        for (int i = 0; i < env.size(); i++) {
+            final int k = i;
+            row(env.get(i), tr("Remove", "移除"), tr("Tap to remove this variable.", "点按移除此变量。"), v -> {
+                java.util.List<String> l = ini.env();
+                if (k < l.size()) l.remove(k);
+                ini.setEnv(l);
+                build();
+            }, false);
+        }
+        action(tr("Add variable", "添加变量"), tr("Any driver variable, as NAME=value.", "按 NAME=value 格式输入驱动环境变量。"),
+                () -> new TextPrompt(activity, chinese).show(tr("Add variable", "添加变量"), "NAME=value", "", "", 0, 256, false,
+                        false, text -> {
+                            if (text != null) {
+                                int eq = text.indexOf('=');
+                                if (eq > 0) setEnv(text.substring(0, eq).trim(), text.substring(eq + 1).trim());
+                            }
+                            build();
+                        }));
+    }
+
+    // Is the driver chosen in DriverActivity a Turnip (Mesa's freedreno library, or a folder named for it)?
+    static boolean turnip(android.content.Context c) {
+        try {
+            java.util.List<String> l = java.nio.file.Files.readAllLines(new File(new File(c.getFilesDir(), "drivers"), "elegido").toPath());
+            if (l.size() < 2) return false;
+            String folder = l.get(0).toLowerCase(java.util.Locale.ROOT), library = l.get(1).toLowerCase(java.util.Locale.ROOT);
+            return library.contains("freedreno") || folder.contains("turnip");
+        } catch (java.io.IOException | RuntimeException e) {
+            return false;  // (the system's driver)
+        }
+    }
+
+    private String envValue(String name) {
+        for (String l : ini.env())
+            if (l.startsWith(name + "=")) return l.substring(name.length() + 1);
+        return null;
+    }
+
+    private void setEnv(String name, String value) {
+        java.util.List<String> l = ini.env();
+        l.removeIf(x -> x.startsWith(name + "="));
+        if (value != null && !value.isEmpty()) l.add(name + "=" + value);
+        ini.setEnv(l);
+    }
+
+    // One option of a comma-separated variable (TU_DEBUG=nolrz,sysmem), or a whole NAME=value, as a toggle
+    private void envToken(String title, String help, String name, String token) {
+        final boolean list = !token.contains("=");
+        toggle(title, help, () -> {
+            String v = envValue(name);
+            if (v == null) return 0;
+            return (list ? Arrays.asList(v.split(",")).contains(token) : v.equals(token)) ? 1 : 0;
+        }, on -> {
+            String v = envValue(name);
+            if (!list) {
+                setEnv(name, on != 0 ? token : null);
+            } else {
+                java.util.List<String> parts = new java.util.ArrayList<>();
+                if (v != null) for (String p : v.split(",")) if (!p.isEmpty() && !p.equals(token)) parts.add(p);
+                if (on != 0) parts.add(token);
+                setEnv(name, String.join(",", parts));
+            }
+            build();
+        });
     }
 
     private void buildFrameGen() {
@@ -395,6 +530,38 @@ final class SettingsMenu {
                 tr("New pipelines are built on other cores while the game goes on: a short pop-in instead of a hitch. Off: "
                         + "the game waits for each one. Takes effect on the next start.", "新管线在其他核心上构建，游戏继续运行：以短暂的延迟显示代替卡顿。关闭：游戏等待每个管线构建完成。下次启动生效。"),
                 "sin_pipelines_async", true);
+        exclusive(tr("Pipeline worker threads", "管线编译线程数"),
+                tr("Threads that build new pipelines in the background: some on the slow cores always, the rest only help "
+                        + "when many wait (a new area or a battle's effects). More: effects show up sooner the first time; "
+                        + "fewer: less heat. Takes effect on the next start.",
+                        "后台构建新管线的线程：一部分始终在小核上运行，其余仅在排队较多时（新区域或战斗特效）协助。更多：特效首次出现更快；更少：发热更低。下次启动生效。"),
+                new String[] {tr("4 (default: 2 + 2 helpers)", "4（默认：2 + 2 辅助）"), "1", "2", tr("3 (2 + 1 helper)", "3（2 + 1 辅助）"),
+                        tr("6 (2 + 4 helpers)", "6（2 + 4 辅助）")},
+                new String[] {null, "pipeline_threads_1", "pipeline_threads_2", "pipeline_threads_3", "pipeline_threads_6"});
+        flag(tr("Asynchronous presentation", "异步呈现"),
+                tr("Puts each finished frame on screen from a thread of its own (like Eden's setting), so the game starts "
+                        + "the next frame instead of waiting for the screen. Can give a few fps back on a busy phone. Off by "
+                        + "default: if the picture stutters or tears with it, turn it off. Applies at once.",
+                        "使用独立线程呈现已完成的帧，让游戏提前开始下一帧，不必等待屏幕。繁忙时可提高几帧。默认关闭；若出现卡顿或撕裂请关闭。立即生效。"),
+                "async_present", false);
+        flag(tr("GPU texture unswizzle", "GPU 纹理重排"),
+                tr("Switch textures are stored in a tiled order, and each one is put back in plain rows before the GPU gets "
+                        + "it. On: the GPU does that instead of the CPU, which then only copies each texture as it is, so "
+                        + "loading an area or a monster stutters less (like Eden's option). Off by default until it's been "
+                        + "tried on more phones. Applies at once.",
+                        "使用 GPU 将 Switch 的分块纹理重排为行布局，CPU 只需复制原始数据，可减轻加载区域或怪物时的卡顿（类似 Eden 的选项）。默认关闭，立即生效。"),
+                "gpu_unswizzle", false);
+        if (GameActivity.adreno()) {
+            toggle(tr("GPU boost (Adreno)", "GPU 加速（Adreno）"),
+                    tr("Keeps the Adreno at its top clock while the game is open (libadrenotools' turbo, no root needed), "
+                            + "so it doesn't slow down between frames. Hotter and more battery; the phone still throttles "
+                            + "when it gets too hot. Turned off when you leave the game. Applies at once.",
+                            "通过 libadrenotools 在前台保持 Adreno 最高频率，无需 root。会增加发热与耗电，过热时仍会降频。离开游戏时关闭。立即生效。"),
+                    () -> ini.on("adreno_turbo") ? 1 : 0, v -> {
+                        ini.set("adreno_turbo", v != 0 ? "1" : null);
+                        activity.refreshTurbo();
+                    });
+        }
         flag(tr("Pin threads to fast cores", "线程绑定大核"),
                 tr("The game's busiest threads stay on the phone's fastest cores. Turn it off if the phone heats up a lot or "
                         + "Android complains. Takes effect on the next start.", "游戏最繁忙的线程固定在手机最快的核心上。如果手机严重发热或系统报错可以关闭。下次启动生效。"),
@@ -403,6 +570,58 @@ final class SettingsMenu {
                 tr("Cutscene videos decoded by the phone's video hardware instead of the CPU. Lighter on the CPU; on some "
                         + "phones the first frame of a video showed black. Takes effect on the next video.", "过场视频使用手机的视频硬件解码而不是 CPU。CPU 负担更小；部分手机视频第一帧会显示黑屏。下一个视频生效。"),
                 "video_hw", false);
+        shaderPack();
+    }
+
+    // The shader pack (ShaderPack, program.cpp): the game's compute shaders, kept as they're first used and translated
+    // again in the background when the cache starts over (a new build, a new phone), and the caches to carry along
+    private void shaderPack() {
+        header(tr("Shader pack", "着色器包"));
+        if (folder == null) return;
+        ShaderPack.Info pack = ShaderPack.installed(folder);
+        if (pack != null) {
+            long done = Math.min(ShaderPack.done(folder), pack.shaders);
+            note(tr("Shader pack: ", "着色器包：") + ShaderPack.describe(pack)
+                    + (done >= pack.shaders ? tr("; all built.", "；已全部编译。")
+                                             : tr("; ", "；") + done + tr(" built so far.", " 个已编译。")));
+        } else {
+            note(tr("No shader pack yet. The game's shaders go in it as they're first used; with it, they're translated "
+                            + "ahead in the background (from a minute after the start) when the cache starts over (a new build "
+                            + "of the port, a new phone), so new areas and effects don't stutter the first time. Import one, or "
+                            + "make one with all the game's shaders from your game files with tools/mhs2_shader_pack.py.",
+                    "尚无着色器包。游戏的着色器首次使用时会加入其中；之后缓存重建时（新版本、新手机）会在后台提前翻译（启动约一分钟后开始），新区域和特效首次出现时不再卡顿。可导入，或用 tools/mhs2_shader_pack.py 从游戏文件生成包含全部着色器的包。"));
+        }
+        flag(tr("Keep new shaders in the pack", "将新着色器加入包"),
+                tr("Adds each shader the game uses for the first time. Applies at once.",
+                        "将游戏首次使用的着色器加入包中。立即生效。"),
+                "no_shader_record", true);
+        flag(tr("Shader pack warm-up", "着色器包预热"),
+                tr("Translates the pack's shaders in the background, on the slow cores and only with memory to spare. Off "
+                        + "pauses it. Applies at once.", "在小核后台翻译包内着色器，仅在内存充足时进行。关闭即暂停。立即生效。"),
+                "no_shader_warmup", true);
+        action(tr("Import shaders (.pack or .zip)", "导入着色器（.pack 或 .zip）"),
+                tr("A mhs2_shaders.pack (or a zip with it) is merged into the one here. A zip exported from this menu also "
+                        + "brings its caches (translated shaders and pipeline lists), which replace these. From the next start.",
+                        "将 mhs2_shaders.pack（或包含它的 zip）合并到现有包中。从此菜单导出的 zip 还会带上缓存（已翻译的着色器和管线列表），并替换现有缓存。下次启动生效。"),
+                () -> {
+                    dialog.dismiss();
+                    activity.importShaders();
+                });
+        action(tr("Export shaders (.zip)", "导出着色器（.zip）"),
+                tr("The pack, the translated shaders (spirv.bin) and the pipeline lists as one zip, to keep or to give to "
+                        + "another phone. Not the driver's own cache, which only works on this one.",
+                        "将着色器包、已翻译的着色器（spirv.bin）和管线列表打包为一个 zip，可备份或分享给其他手机。不包括仅适用于本机的驱动缓存。"),
+                () -> {
+                    dialog.dismiss();
+                    activity.exportShaders();
+                });
+        if (pack != null)
+            action(tr("Remove the shader pack", "移除着色器包"),
+                    tr("Deletes mhs2_shaders.pack. What it built stays in the SPIR-V cache.", "删除 mhs2_shaders.pack。已编译的内容仍保留在 SPIR-V 缓存中。"),
+                    () -> {
+                        ShaderPack.remove(folder);
+                        build();
+                    });
     }
 
     private void buildDebug() {
@@ -1292,7 +1511,9 @@ final class SettingsMenu {
         "60fps", "fps_20", "fps_25", "fps_40", "fps_45", "sin_fsr", "af_4x", "sin_af", "no_hud_frametime", "no_hud_cpu",
         "no_hud_gpu", "no_hud_ram", "no_hud_heat", "no_hud_shaders", "lsfg", "lsfg_flujo_50", "lsfg_flujo_100", "lsfg_media",
         "lsfg_sin_guarda", "sin_sombras", "sombras_media", "sombras_baja", "resolution_240", "resolution_360", "resolution_432", "resolution_480",
-        "resolution_576", "resolution_648", "resolution_720", "dynres_standard", "dynres_wide", "sin_precalentado", "sin_pipelines_async", "sin_afinidad", "video_hw", "registro", "botones_xbox",
+        "resolution_576", "resolution_648", "resolution_720", "dynres_standard", "dynres_wide", "sin_precalentado", "sin_pipelines_async", "pipeline_threads_1", "pipeline_threads_2",
+        "pipeline_threads_3", "pipeline_threads_6", "async_present", "gpu_unswizzle", "no_shader_record", "no_shader_warmup",
+        "sin_afinidad", "video_hw", "registro", "botones_xbox",
         "botones_retro", "sin_fps", TV_MODE, SYSTEM_BARS,
     };
 

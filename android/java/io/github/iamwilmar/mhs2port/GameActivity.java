@@ -226,11 +226,37 @@ public final class GameActivity extends NativeActivity implements TouchPad.Host 
     protected void onResume() {
         super.onResume();
         resumed = true;
+        applyTurbo(true);
+    }
+
+    static native void nativeTurbo(boolean on);
+
+    // GPU boost (Performance): on while the game is in front, if the switch is on and the phone has a Snapdragon (Adreno)
+    private void applyTurbo(boolean front) {
+        File folder = SettingsMenu.gameFolder(this);
+        boolean on = front && folder != null && new Ini(folder).on("adreno_turbo") && adreno();
+        try {
+            nativeTurbo(on);
+        } catch (UnsatisfiedLinkError ignored) {
+            // (the game's library isn't loaded yet)
+        }
+    }
+
+    static boolean adreno() {
+        String soc = Build.VERSION.SDK_INT >= 31 ? (Build.SOC_MANUFACTURER + " " + Build.SOC_MODEL) : Build.HARDWARE;
+        soc = soc.toLowerCase(java.util.Locale.ROOT);
+        return soc.contains("qualcomm") || soc.contains("qti") || soc.contains("qcom") || soc.startsWith("sm") || soc.contains(" sm");
+    }
+
+    // The settings menu, after the switch changes
+    void refreshTurbo() {
+        applyTurbo(resumed);
     }
 
     @Override
     protected void onPause() {
         resumed = false;
+        applyTurbo(false);
         if (pad != null) pad.releaseAll();  // (a finger left on a button as the app goes doesn't keep it pressed)
         if (rumbler != null) rumbler.stop();  // (a controller left buzzing in the background)
         if (controls != null) controls.saveNow();  // (the app may not come back: swiped away from recents, killed for memory)
@@ -420,7 +446,8 @@ public final class GameActivity extends NativeActivity implements TouchPad.Host 
     // ---- pictures for buttons, layout files and the frame generation DLL (the system's file picker answers in
     // onActivityResult) ------------------------------------------------------------------------------------------------
 
-    private static final int PICK_IMAGE = 41, EXPORT_LAYOUT = 42, IMPORT_LAYOUT = 43, IMPORT_DLL = 47;
+    private static final int PICK_IMAGE = 41, EXPORT_LAYOUT = 42, IMPORT_LAYOUT = 43, IMPORT_DLL = 47, IMPORT_SHADERS = 48,
+            EXPORT_SHADERS = 49;
     private Controls.Ctl imageFor;      // the control a picked image goes to
     private Runnable afterPick;         // the menu or the editor's dialog, shown again
 
@@ -445,6 +472,39 @@ public final class GameActivity extends NativeActivity implements TouchPad.Host 
     // where the runtime looks for it (nvn/lsfg/dll.cpp)
     void importLosslessDll() {
         start(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), IMPORT_DLL);
+    }
+
+    // Settings → Performance → Shader pack (ShaderPack): a .pack or a zip in, the pack and its caches out as a zip
+    void importShaders() {
+        start(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), IMPORT_SHADERS);
+    }
+
+    void exportShaders() {
+        start(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/zip")
+                .putExtra(Intent.EXTRA_TITLE, "mhs2-shaders.zip"), EXPORT_SHADERS);
+    }
+
+    private void shadersPicked(int request, Uri uri) {
+        File data = SettingsMenu.gameFolder(this);
+        if (uri == null || data == null) {
+            new SettingsMenu(this, controls).show();
+            return;
+        }
+        Toast.makeText(this, request == IMPORT_SHADERS ? "Importing shaders…" : "Exporting shaders…", Toast.LENGTH_SHORT).show();
+        new Thread(() -> {
+            String done;
+            try {
+                done = request == IMPORT_SHADERS ? "Shader pack: " + ShaderPack.install(getContentResolver(), uri, data)
+                                                 : "Shaders: " + ShaderPack.export(getContentResolver(), uri, data);
+            } catch (java.io.IOException | RuntimeException e) {
+                done = (request == IMPORT_SHADERS ? "Couldn't import it: " : "Couldn't export them: ") + e.getMessage();
+            }
+            final String msg = done;
+            runOnUiThread(() -> {
+                Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
+                if (!isFinishing()) new SettingsMenu(this, controls).show();
+            });
+        }, "ShaderPack").start();
     }
 
     static File losslessDll(File data) {
@@ -504,6 +564,8 @@ public final class GameActivity extends NativeActivity implements TouchPad.Host 
         Uri uri = result == RESULT_OK && data != null ? data.getData() : null;
         if (request == IMPORT_DLL) {
             dllPicked(uri);
+        } else if (request == IMPORT_SHADERS || request == EXPORT_SHADERS) {
+            shadersPicked(request, uri);
         } else if (request == PICK_IMAGE) {
             if (uri != null && imageFor != null) {
                 try {

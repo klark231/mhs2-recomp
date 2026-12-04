@@ -50,6 +50,7 @@
 #include "nnsdk/nvn/flags.h"
 #include "nnsdk/nvn/formats.h"
 #include "nnsdk/nvn/records_file.h"
+#include "nnsdk/nvn/shaders/spirv.h"
 #include "nvn_traductor_huella.h"  // NVN_TRADUCTOR_HUELLA: los registros del precalentado son de este traductor
 
 namespace nvn {
@@ -1876,6 +1877,17 @@ private:
     bool watch_textures_ = true;  // interruptor sin_vigilar_texturas (read_flags): las de antes, por la huella muestreada
     bool force_levels_ = true;    // interruptor sin_forzar_niveles (read_flags): WriteTexels vuelve a pasar por la huella
     uint64_t prof_forced_levels_ = 0, prof_forced_unseen_ = 0, prof_watched_textures_ = 0;  // perfil (ver upload)
+    // GPU texture unswizzle (Settings → Performance, <data>/gpu_unswizzle; from MH Rise, Eden has the same idea): the level
+    // goes to staging as it is in the game's memory, one straight copy, and shaders/deswizzle.comp puts it in rows on the
+    // GPU, instead of the CPU picking it apart 16 bytes at a time. For levels whose rows are whole 16-byte sectors and
+    // that are uploaded as they are (not checked for missing ASTC blocks).
+    bool unswizzle_on_gpu();
+    bool gpu_unswizzle(const LevelLayout& lv, uint32_t bpb, const uint8_t* src, const Staging::Alloc& out);
+    VkDescriptorSetLayout unswizzle_set_layout_ = VK_NULL_HANDLE;
+    VkPipelineLayout unswizzle_layout_ = VK_NULL_HANDLE;
+    VkPipeline unswizzle_pipeline_ = VK_NULL_HANDLE;
+    bool unswizzle_setup_done_ = false;
+    uint64_t prof_gpu_unswizzled_ = 0;
     uint64_t prof_full_hash_bytes_ = 0;  // perfil: bytes por los que pasó full_hash (~0,2 ms por MB en la Flip)
     // storage: para enlazarla como storage image (un nivel, sin swizzle, formato con STORAGE_IMAGE).
     VkImageView view(Texture& t, const TextureViewDesc& v, bool attachment, bool storage = false);
@@ -6972,6 +6984,7 @@ void Executor::upload(Texture& t) {
     };
     int astc_missing = -1;  // el nivel más alto con bloques a cero
     const bool subida_v1 = NVN_FLAG("subida_v1");
+    bool unswizzled_on_gpu = false;  // a dispatch wrote rows for the copies below: a barrier first
     for (uint32_t layer = 0; layer < std::min(L.layers, t.layers); layer++) {
         for (uint32_t level = 0; level < L.levels.size() && level < static_cast<uint32_t>(std::max(t.desc.levels, 1)); level++) {
             const LevelLayout& lv = L.levels[level];
@@ -7010,7 +7023,13 @@ void Executor::upload(Texture& t) {
                 }
                 slot = print;
             }
-            Staging::Alloc a = staging_->alloc(linear_size, 16);
+            const bool count_zeros = astc && bpb == 16;
+            // Unswizzled by the GPU: only what's copied to the image as it is
+            const bool gpu_rows = !L.linear && !count_zeros && !subida_v1 && (lv.width_blocks * bpb) % 16 == 0 &&
+                                  lv.size <= kStagingChunk && linear_size >= 16 && unswizzle_on_gpu();
+            Staging::Alloc a = gpu_rows ? staging_->alloc(linear_size, std::max<VkDeviceSize>(
+                                                                       vk()->props.limits.minStorageBufferOffsetAlignment, 16))
+                                        : staging_->alloc(linear_size, 16);
             if (!a.data) return;
             // ASTC: un bloque a cero no lo produce ningún codificador (es inválido: magenta). Un nivel con más del 1%
             // así no está cargado aún (MH Rise crea sus texturas con todos los mips y trae los grandes por streaming);
@@ -7018,9 +7037,10 @@ void Executor::upload(Texture& t) {
             // memoria del juego: antes se releían del staging (HOST_COHERENT sin HOST_CACHED: sin caché de la CPU,
             // cada carga va a la RAM), 2 cargas de 8 bytes por bloque de cada nivel ASTC subido.
             // <datos>/subida_v1: como antes (copia trozo a trozo y bloques a cero releídos del staging).
-            const bool count_zeros = astc && bpb == 16;
             size_t zeros = 0;
-            if (subida_v1) {
+            if (gpu_rows && gpu_unswizzle(lv, bpb, src, a)) {
+                unswizzled_on_gpu = true;
+            } else if (subida_v1) {
                 if (L.linear) {
                     for (uint32_t y = 0; y < lv.height_blocks; y++)
                         memcpy(a.data + size_t{y} * lv.width_blocks * bpb, src + size_t{y} * L.stride, lv.width_blocks * bpb);
@@ -7069,6 +7089,13 @@ void Executor::upload(Texture& t) {
         t.min_level = std::max(t.min_level, std::min(astc_missing + 1, std::max(t.desc.levels, 1) - 1));
         t.min_level_v1 = std::max(t.min_level_v1, std::min(astc_missing + 1, std::max(t.desc.levels, 1) - 1));
     }
+    if (unswizzled_on_gpu) {
+        VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+        mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+        mb.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+        vkCmdPipelineBarrier(cmd_, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &mb, 0,
+                             nullptr, 0, nullptr);
+    }
     for (size_t k = 0; k < regions.size();) {
         size_t end = k;
         std::vector<VkBufferImageCopy> batch;
@@ -7078,6 +7105,85 @@ void Executor::upload(Texture& t) {
                                static_cast<uint32_t>(batch.size()), batch.data());
         k = end;
     }
+}
+
+bool Executor::unswizzle_on_gpu() {
+#ifdef HAVE_deswizzle_SPV
+    if (!NVN_FLAG("gpu_unswizzle")) return false;
+    if (!unswizzle_setup_done_) {
+        unswizzle_setup_done_ = true;
+        VkContext* c = vk();
+        const VkDescriptorSetLayoutBinding b[2] = {
+            {0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+            {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}};
+        VkDescriptorSetLayoutCreateInfo dl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+        dl.bindingCount = 2;
+        dl.pBindings = b;
+        const VkPushConstantRange pc{VK_SHADER_STAGE_COMPUTE_BIT, 0, 9 * sizeof(uint32_t)};
+        VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+        pl.setLayoutCount = 1;
+        pl.pSetLayouts = &unswizzle_set_layout_;
+        pl.pushConstantRangeCount = 1;
+        pl.pPushConstantRanges = &pc;
+        VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+        mi.codeSize = sizeof k_deswizzle_spv;
+        mi.pCode = k_deswizzle_spv;
+        VkShaderModule module = VK_NULL_HANDLE;
+        if (vkCreateDescriptorSetLayout(c->device, &dl, nullptr, &unswizzle_set_layout_) == VK_SUCCESS &&
+            vkCreatePipelineLayout(c->device, &pl, nullptr, &unswizzle_layout_) == VK_SUCCESS &&
+            vkCreateShaderModule(c->device, &mi, nullptr, &module) == VK_SUCCESS) {
+            VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+            ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
+            ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+            ci.stage.module = module;
+            ci.stage.pName = "main";
+            ci.layout = unswizzle_layout_;
+            if (vkCreateComputePipelines(c->device, VK_NULL_HANDLE, 1, &ci, nullptr, &unswizzle_pipeline_) != VK_SUCCESS)
+                unswizzle_pipeline_ = VK_NULL_HANDLE;
+        }
+        if (module) vkDestroyShaderModule(c->device, module, nullptr);
+        NVN_LOG("GPU texture unswizzle: %s\n", unswizzle_pipeline_ ? "on" : "the shader didn't build, unswizzled on the CPU");
+    }
+    return unswizzle_pipeline_ != VK_NULL_HANDLE;
+#else
+    return false;  // (spirv.h from before deswizzle.comp: tools/shaders.sh adds it)
+#endif
+}
+
+// The level as it is (src, lv.size bytes) into staging, and a dispatch that writes its rows to out. false: nothing was
+// recorded (no staging or set), and the caller unswizzles on the CPU.
+bool Executor::gpu_unswizzle(const LevelLayout& lv, uint32_t bpb, const uint8_t* src, const Staging::Alloc& out) {
+    const VkDeviceSize align = std::max<VkDeviceSize>(vk()->props.limits.minStorageBufferOffsetAlignment, 16);
+    Staging::Alloc tiled = staging_->alloc(lv.size, align);
+    const VkDescriptorSet set = tiled.data ? descriptor_set(unswizzle_set_layout_) : VK_NULL_HANDLE;
+    if (!set) return false;
+    memcpy(tiled.data, src, lv.size);
+    const uint32_t row_bytes = lv.width_blocks * bpb, rows = std::max(lv.depth, 1u) * lv.height_blocks;
+    const uint32_t gobs_per_row = lv.row_gobs ? lv.row_gobs : (row_bytes + 63) / 64;
+    const uint32_t bh = lv.block_height_gobs, bd = std::max(lv.block_depth, 1u);
+    const uint32_t block_size = 512 * bh * bd, block_row_size = block_size * gobs_per_row;
+    const uint32_t slice_size = block_row_size * ((lv.height_blocks + 8 * bh - 1) / (8 * bh));
+    const size_t linear_size = size_t{row_bytes} * rows;
+    const VkDescriptorBufferInfo in{tiled.buffer, tiled.offset, lv.size}, to{out.buffer, out.offset, linear_size};
+    VkWriteDescriptorSet w[2] = {{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}, {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}};
+    for (int k = 0; k < 2; k++) {
+        w[k].dstSet = set;
+        w[k].dstBinding = static_cast<uint32_t>(k);
+        w[k].descriptorCount = 1;
+        w[k].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        w[k].pBufferInfo = k ? &to : &in;
+    }
+    vkUpdateDescriptorSets(vk()->device, 2, w, 0, nullptr);
+    const uint32_t groups = static_cast<uint32_t>((linear_size / 16 + 63) / 64);
+    const uint32_t gx = std::min<uint32_t>(groups, 65535), gy = (groups + gx - 1) / gx;
+    const uint32_t params[9] = {row_bytes / 16, rows, lv.height_blocks, bh, bd, block_size, block_row_size, slice_size, gx};
+    note_gpu_work();
+    vkCmdBindPipeline(cmd_, VK_PIPELINE_BIND_POINT_COMPUTE, unswizzle_pipeline_);
+    vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_COMPUTE, unswizzle_layout_, 0, 1, &set, 0, nullptr);
+    vkCmdPushConstants(cmd_, unswizzle_layout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof params, params);
+    vkCmdDispatch(cmd_, gx, gy, 1);
+    prof_gpu_unswizzled_++;
+    return true;
 }
 
 bool Executor::collect_texture_writes(Texture& t) {
@@ -11782,7 +11888,16 @@ VkPipeline Executor::pipeline(const cmd::Draw& d, VkRenderPass rp, Layout& l, ui
             // Dos en los núcleos pequeños siempre y dos sin fijar que solo ayudan con cola (kAsyncHelpAt o más): al
             // empezar el combate de la intro se juntaron ~250 de 300-600 ms y con dos hilos en los pequeños tardaban
             // decenas de segundos (25 000 draws sin dibujar en 10 s: sombras y negros). Siguen con nice 10.
-            for (int k = 0; k < 4; k++) std::thread([this, k] { async_loop(k >= 2); }).detach();  // viven lo que el proceso
+            // Pipeline worker threads (Settings → Performance, like MH Rise's and Eden's): pipeline_threads_1 / _2 / _3 /
+            // _6: 1 or 2 on the slow cores and 0 to 4 helpers; none: the 2 + 2 above. Read once, at the first pipeline.
+            const int pinned = NVN_FLAG("pipeline_threads_1") ? 1 : 2;
+            const int helpers = NVN_FLAG("pipeline_threads_1") || NVN_FLAG("pipeline_threads_2") ? 0
+                                : NVN_FLAG("pipeline_threads_3")                                  ? 1
+                                : NVN_FLAG("pipeline_threads_6")                                  ? 4
+                                                                                                  : 2;
+            NVN_LOG("pipelines: %d worker thread(s) on the slow cores and %d helper(s)\n", pinned, helpers);
+            for (int k = 0; k < pinned + helpers; k++)
+                std::thread([this, k, pinned] { async_loop(k >= pinned); }).detach();  // viven lo que el proceso
         }
         {
             std::lock_guard lock(async_mutex_);

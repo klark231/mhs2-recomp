@@ -25,6 +25,8 @@ jobs:
           "$SDKM" "ndk;28.2.13676358" "build-tools;35.0.0" "platforms;android-33" > /dev/null
       - name: Third-party sources
         run: tools/setup.sh
+      - name: Runtime compute shaders
+        run: bash tools/shaders.sh
       - name: Build signed APK
         env:
           KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_B64 }}

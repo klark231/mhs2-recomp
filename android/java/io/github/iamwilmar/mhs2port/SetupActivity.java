@@ -161,6 +161,7 @@ public final class SetupActivity extends Activity {
                    "请选择包含已提取的 ExeFS 和 RomFS 的文件夹。移植版会直接从这里读取游戏。"), this::showWelcome);
         gameGuide();
         Button pick = action(tr("Choose game folder", "选择游戏文件夹"), true, v -> showBrowser(null, false));
+        action(tr("GPU driver", "GPU 驱动"), false, v -> startActivity(new Intent(this, DriverActivity.class)));
         action(tr("Exit", "退出"), false, v -> finish());
         pick.requestFocus();
     }
@@ -440,6 +441,7 @@ public final class SetupActivity extends Activity {
                     v -> showBrowser(dataOk ? data : null, true));
             if (first == null) first = changeData;
         }
+        action(tr("GPU driver", "GPU 驱动"), false, v -> startActivity(new Intent(this, DriverActivity.class)));
         if (message != null) say(message.get(), color);
         first.requestFocus();
     }

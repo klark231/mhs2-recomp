@@ -30,6 +30,7 @@
 #include <map>
 #include <string>
 
+#include "adrenotools/driver.h"
 #include "loader/crash.h"
 #include "loader/run.h"
 #include "nnsdk/host.h"
@@ -871,6 +872,17 @@ void* rumble_pusher(void*) {
 
 // Lo que tocan los dedos: los botones de la consola (bits de NpadButton), qué sticks lleva un dedo (bit 0 el izquierdo,
 // bit 1 el derecho) y dónde (de -1 a 1, y hacia arriba positivo).
+// GPU boost (Settings → Performance → GPU boost, Adreno only; from MH Rise's port): libadrenotools' turbo, a KGSL
+// property any app may set, which keeps the GPU at its top clock (thermal limits still apply). GameActivity turns it on
+// while the game is in front and off when it goes to the background, so it doesn't drain the battery after.
+extern "C" JNIEXPORT void JNICALL Java_io_github_iamwilmar_mhs2port_GameActivity_nativeTurbo(JNIEnv*, jclass, jboolean on) {
+    static int state = -1;
+    if (state == (on ? 1 : 0)) return;
+    state = on ? 1 : 0;
+    adrenotools_set_turbo(on);
+    printf("[gpu] boost %s\n", on ? "on (top GPU clock)" : "off");
+}
+
 extern "C" JNIEXPORT void JNICALL Java_io_github_iamwilmar_mhs2port_GameActivity_nativeTouch(JNIEnv*, jclass, jlong buttons,
                                                                                               jint sticks_on, jfloat lx,
                                                                                               jfloat ly, jfloat rx, jfloat ry) {
@@ -951,6 +963,7 @@ void android_main(android_app* app) {
         pump(app);
     }
     setenv("NIER_DATA", g_data.c_str(), 1);
+    setenv("NIER_INTERNO", app->activity->internalDataPath, 1);  // files/ de la app: los drivers de GPU (nvn/driver.h)
     // Para el teclado de nnsdk (teclado_android.cpp): la VM y la actividad, que es una referencia global mientras vive.
     char puntero[32];
     snprintf(puntero, sizeof puntero, "%p", static_cast<void*>(app->activity->vm));
