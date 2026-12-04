@@ -438,6 +438,8 @@ int64_t frame_period_ns();
 void perf_hint_frame(int64_t period_ns);
 // Copia la textura de la ventana a la imagen del swapchain (la llama window.cpp al presentar).
 // Con FSR 1 (fsr.cpp) si el formato lo permite; si no, un blit lineal.
+// Display → Aspect ratio: the rectangle of a screen of `screen` the game's picture goes to (executor.cpp)
+void picture_rect(VkExtent2D screen, VkExtent2D* out, VkOffset2D* at);
 bool blit_to_swapchain(Texture& texture, const VkRect2D& crop, VkImage swapchain_image, VkFormat format, VkExtent2D extent,
                        VkCommandBuffer cmd);
 // Se presentó un frame (window.cpp): las texturas que escribe la CPU se revisan una vez por frame.

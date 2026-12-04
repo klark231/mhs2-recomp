@@ -141,6 +141,7 @@ target_link_options(nnsdk PRIVATE -Wl,--exclude-libs,ALL)
 # Núcleo del loader: carga main, lo reloca contra libnnsdk/bionic/stubs y lo arranca.
 add_library(loader_core OBJECT
   src/loader/run.cpp
+  src/loader/game_window.cpp
   src/loader/nso.cpp
   src/loader/imports.cpp
   src/loader/crash.cpp

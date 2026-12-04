@@ -1,3 +1,4 @@
+#include "loader/game_window.h"
 #include "loader/run.h"
 
 #include <dlfcn.h>
@@ -294,6 +295,7 @@ int nier_run(const RunConfig& cfg) {
     };
     if (!relocate(g_main, resolve, err)) die(err);
     game_patches(g_main);
+    game_window::configure(g_main);  // Display → Aspect ratio (game_window.h)
     if (!probe::install(g_main, err) || !tls::patch(g_main, err) ||
         !protect(g_main, err))
         die(err);

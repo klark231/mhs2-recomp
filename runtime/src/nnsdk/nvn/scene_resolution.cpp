@@ -78,16 +78,30 @@ int snap(float v, int step) { return std::max(step, static_cast<int>(std::lround
 struct Pixels {
     int w, h;
 };
-Pixels base_pixels(int height) {  // the chosen base resolution's scene, out of 1280x720
+// The game's handheld screen width: 1280, or wider with Display → Aspect ratio (loader/game_window.cpp, which says so in
+// NIER_ANCHO_JUEGO). The tables are shares of it; the heights stay out of 720.
+int screen_width() {
+    static const int w = [] {
+        int handheld = 0, docked = 0;
+        if (const char* s = getenv("NIER_ANCHO_JUEGO")) sscanf(s, "%d %d", &handheld, &docked);
+        return handheld >= 64 && handheld <= 1920 ? handheld : 1280;
+    }();
+    return w;
+}
+Pixels base_pixels(int height) {  // the chosen base resolution's scene, out of screen_width() x 720
+    int h = 720;
     switch (height) {
-        case 240: return {448, 240};
-        case 360: return {640, 368};
-        case 432: return {768, 432};
-        case 480: return {832, 480};
-        case 576: return {1024, 576};
-        case 648: return {1152, 656};
-        default: return {1280, 720};
+        case 240: h = 240; break;
+        case 360: h = 368; break;
+        case 432: h = 432; break;
+        case 480: h = 480; break;
+        case 576: h = 576; break;
+        case 648: h = 656; break;
+        default: break;
     }
+    const int sw = screen_width();
+    // (at 1280: 448, 640, 768, 832, 1024, 1152, 1280, as before)
+    return {h == 720 ? sw : std::min(sw, snap(float(height ? height : 720) * sw / 720.0f, 64)), h};
 }
 constexpr int kTableCount = static_cast<int>(std::size(kTables));
 
@@ -298,14 +312,14 @@ void scene_resolution(int64_t period_ns) {
         const TableState& main_state = s.tables[t.main];
         if (!main_state.saved) continue;  // (its main table isn't made yet)
         if (t.menu) {  // the same lines (the game's 540 for its own), in the menu scene's own shape (900x540: 5:3)
-            const float game_w = main_state.game[0] * 1280, game_h = main_state.game[1] * 720;
+            const float game_w = main_state.game[0] * screen_width(), game_h = main_state.game[1] * 720;
             py = (height ? base.h : game_h) * rate;
             px = game_h > 0 ? py * game_w / game_h : px;
         }
-        const int w_px = std::min(1280, snap(px, 64)), h_px = std::min(720, snap(py, 16));
+        const int w_px = std::min(screen_width(), snap(px, 64)), h_px = std::min(720, snap(py, 16));
         const float ratio_w = main_state.game[0] > 0 ? ts.game[0] / main_state.game[0] : 1.0f;
         const float ratio_h = main_state.game[1] > 0 ? ts.game[1] / main_state.game[1] : 1.0f;
-        const float w = std::min(1.0f, (w_px + 0.25f) / 1280.0f * ratio_w);
+        const float w = std::min(1.0f, (w_px + 0.25f) / screen_width() * ratio_w);
         const float h = std::min(1.0f, (h_px + 0.25f) / 720.0f * ratio_h);
         bool same = ts.ours && ts.w == w && ts.h == h;
         if (same)
@@ -323,7 +337,8 @@ void scene_resolution(int64_t period_ns) {
         changed = true;
         static int changes = 0;
         if (changes++ < 80)
-            NVN_LOG("scene resolution: %s: %.5f x %.5f (%dx%d of its main table's 1280x720)\n", t.name, w, h, w_px, h_px);
+            NVN_LOG("scene resolution: %s: %.5f x %.5f (%dx%d of its main table's %dx720)\n", t.name, w, h, w_px, h_px,
+                    screen_width());
     }
     changed |= set_mask(s, !games_own);
     if (changed) ask_remake(s);

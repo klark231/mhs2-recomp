@@ -245,6 +245,22 @@ final class SettingsMenu {
                 new String[] {null, "dynres_standard", "dynres_wide"});
 
         header(tr("Screen", "屏幕"));
+        exclusive(tr("Aspect ratio", "宽高比"),
+                tr("The shape of the picture on your screen. 16:9 is the game's own, with black bars at the sides on a "
+                        + "long phone. The others make the game render at that shape from its next start, so 21:9 or "
+                        + "Stretch on a long phone shows more of the world at the sides (experimental: if the menus or the "
+                        + "HUD look wrong, set HUD shape to Stretched). The picture's shape changes at once.",
+                        "画面在屏幕上的比例。默认 16:9，长屏两侧留黑。其他选项让游戏从下次启动起按该比例渲染，21:9 或铺满屏幕可看到更宽的视野"
+                                + "（实验性：若菜单或 HUD 显示异常，请将 HUD 形状设为拉伸）。画面比例立即生效。"),
+                new String[] {tr("Default (16:9)", "默认（16:9）"), tr("Force 4:3", "强制 4:3"), tr("Force 21:9", "强制 21:9"),
+                        tr("Force 16:10", "强制 16:10"), tr("Stretch to screen", "铺满屏幕")},
+                new String[] {null, "aspect_4_3", "aspect_21_9", "aspect_16_10", "aspect_stretch"});
+        exclusive(tr("HUD shape", "HUD 形状"),
+                tr("How the game fills an aspect ratio other than 16:9. Original: the game renders at that shape and shows "
+                        + "more of the world at the sides. Stretched: the game's 16:9 picture and its HUD are stretched out "
+                        + "to the edges together, as before. Takes effect on the next start.",
+                        "使用 16:9 以外的比例时游戏如何填满画面。原始比例：游戏按该比例渲染，两侧可见更多场景。拉伸：游戏的 16:9 画面连同 HUD 一起拉伸至边缘（以前的效果）。下次启动生效。"),
+                new String[] {tr("Original", "原始比例"), tr("Stretched", "拉伸")}, new String[] {null, "hud_stretch"});
         appToggle(tr("Expand into the cutout", "使用摄像头挖孔区域"),
                 tr("Use the strip beside the camera cutout too. Off: Android keeps the picture clear of it. Takes effect on "
                         + "the next start.", "允许游戏延伸到摄像头挖孔旁的区域。关闭时 Android 会避开该区域。下次启动生效。"),
@@ -738,18 +754,18 @@ final class SettingsMenu {
                             : tr("Couldn't write the request.", "无法写入请求。");
                     dialog.dismiss();
                 });
-        flag(tr("Short subgroups (Mali)", "短子组（Mali）"),
-                tr("On GPUs whose subgroups are smaller than the Switch's 32 (Mali on MediaTek and Exynos: 16), shaders "
-                        + "are translated without subgroup operations, which there made scenes dark, lit only by their "
-                        + "glowing parts. On: the device's subgroups as before, to compare. Shaders are translated again; "
-                        + "takes effect on the next start.", "在子组小于 Switch 的 32 的 GPU 上（联发科与 Exynos 的 Mali 为 16），着色器翻译时不使用子组操作，否则场景会变暗，只剩发光部分。开启后恢复使用设备子组，便于对比。着色器会重新翻译，下次启动生效。"),
-                "short_subgroups", false);
-        flag(tr("Unguarded buffer reads (Mali)", "不保护缓冲区读取（Mali）"),
-                tr("On Mali, reads past the end of a buffer are made safe (they give 0, as on the Switch) so the GPU "
-                        + "does not fault and drop a frame's work, which shows as black or dark scenes. On: turn that "
-                        + "off, for speed or to compare. Takes effect on the next start.",
-                        "在 Mali 上，越过缓冲区末尾的读取会被保护（返回 0，与 Switch 相同），避免 GPU 出错丢弃一帧的工作（表现为黑屏或场景变暗）。开启后关闭此保护，用于提速或对比。下次启动生效。"),
-                "no_robust", false);
+        flag(tr("Mali subgroup workaround", "Mali 子组兼容"),
+                tr("On GPUs whose subgroups are smaller than the Switch's 32 (Mali: 16), translate shaders without subgroup "
+                        + "operations, as the MH Rise port needs. MH Stories 2 doesn't seem to, and it's slower, so off. "
+                        + "Shaders are translated again; takes effect on the next start.",
+                        "在子组小于 Switch 的 32 的 GPU 上（Mali 为 16），翻译着色器时不使用子组操作（MH Rise 移植版需要）。MH Stories 2 似乎不需要，且会更慢，因此默认关闭。着色器会重新翻译，下次启动生效。"),
+                "mali_subgroups", false);
+        flag(tr("Guarded buffer reads", "保护缓冲区读取"),
+                tr("Reads past the end of a buffer give 0, as on the Switch, instead of whatever memory is there (Mali can "
+                        + "fault on those and drop a frame's work). Costs some speed; off unless something goes black. Takes "
+                        + "effect on the next start.",
+                        "越过缓冲区末尾的读取返回 0（与 Switch 相同），而不是读取任意内存（Mali 可能因此出错并丢弃一帧的工作）。会降低一些性能；除非出现黑屏，否则保持关闭。下次启动生效。"),
+                "robusto", false);
         header(tr("Bug report", "问题报告"));
         note(tr("Stand where the problem shows, tap Capture this frame, wait a few seconds, then Save the bug report and "
                 + "send the zip from your Download folder.", "在能看到问题的位置点「捕获当前帧」，稍等几秒，再保存错误报告。压缩包位于下载目录。"));
@@ -1646,7 +1662,7 @@ final class SettingsMenu {
         "lsfg_sin_guarda", "sin_sombras", "sombras_media", "sombras_baja", "resolution_240", "resolution_360", "resolution_432", "resolution_480",
         "resolution_576", "resolution_648", "resolution_720", "dynres_standard", "dynres_wide", "sin_precalentado", "sin_pipelines_async", "pipeline_threads_1", "pipeline_threads_2",
         "pipeline_threads_3", "pipeline_threads_6", "async_present", "gpu_unswizzle", "no_shader_record", "no_shader_warmup",
-        "migas", "capture_button", "short_subgroups", "no_robust", "no_bc_astc", "bc_on_cpu", "sync_astc", "astc_cache_in_data_folder", "barreras_justas", "barrier_bits", "sin_aplazar_graficos", "no_adpf", "low_memory", "memory_saver", "sin_bindless_arrays",
+        "migas", "capture_button", "short_subgroups", "no_robust", "mali_subgroups", "robusto", "aspect_4_3", "aspect_21_9", "aspect_16_10", "aspect_stretch", "hud_stretch", "no_bc_astc", "bc_on_cpu", "sync_astc", "astc_cache_in_data_folder", "barreras_justas", "barrier_bits", "sin_aplazar_graficos", "no_adpf", "low_memory", "memory_saver", "sin_bindless_arrays",
         "sin_afinidad", "video_hw", "registro", "botones_xbox",
         "botones_retro", "sin_fps", TV_MODE, SYSTEM_BARS,
     };

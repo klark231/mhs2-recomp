@@ -5,6 +5,7 @@
 
 #include <mutex>
 #include <vector>
+#include <android/configuration.h>
 #include <android/input.h>
 #include <android/keycodes.h>
 #include <android/log.h>
@@ -963,7 +964,15 @@ void android_main(android_app* app) {
         pump(app);
     }
     setenv("NIER_DATA", g_data.c_str(), 1);
-    setenv("NIER_INTERNO", app->activity->internalDataPath, 1);  // files/ de la app: los drivers de GPU (nvn/driver.h)
+    setenv("NIER_INTERNO", app->activity->internalDataPath, 1);
+    // The phone's shape, for Display → Aspect ratio → Stretch to screen (loader/game_window.cpp): the screen in dp
+    // from the configuration (the window may not be there yet)
+    if (app->config) {
+        char pantalla[32];
+        snprintf(pantalla, sizeof pantalla, "%d %d", AConfiguration_getScreenWidthDp(app->config),
+                 AConfiguration_getScreenHeightDp(app->config));
+        setenv("NIER_PANTALLA", pantalla, 1);
+    }  // files/ de la app: los drivers de GPU (nvn/driver.h)
     // Para el teclado de nnsdk (teclado_android.cpp): la VM y la actividad, que es una referencia global mientras vive.
     char puntero[32];
     snprintf(puntero, sizeof puntero, "%p", static_cast<void*>(app->activity->vm));

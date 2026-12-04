@@ -16735,20 +16735,54 @@ bool Executor::blit(Texture& presented, const VkRect2D& crop, VkImage dst, VkFor
     if (raw_info) present_view.flags = kViewFormat, present_view.format = raw;
     // Modo TV: la ventana del juego ya es del tamaño de la pantalla y no hay nada que escalar; el FSR a 1:1 solo gastaría
     // GPU. Va el blit de abajo, que a 1:1 es una copia (de Xenoblade DE, 2026-11-15).
-    const bool same_size = viewport.width == extent.width && viewport.height == extent.height;
+    // Display → Aspect ratio (picture_rect): the rectangle of the screen the picture goes to, black around it
+    VkExtent2D out;
+    VkOffset2D at;
+    picture_rect(extent, &out, &at);
+    if (out.width != extent.width || out.height != extent.height) {
+        const VkClearColorValue black{};
+        const VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        vkCmdClearColorImage(cmd, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &range);
+        VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+        mb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        mb.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &mb, 0, nullptr, 0,
+                             nullptr);
+    }
+    const bool same_size = viewport.width == out.width && viewport.height == out.height;
     if (fsr_ok && !same_size && x0 == 0 && y0 == 0 &&
-        fsr::record(cmd, view(t, present_view, false), size, viewport, dst, format, extent, easu))
+        fsr::record(cmd, view(t, present_view, false), size, viewport, dst, format, out, easu, at))
         return true;
-    if (raw_info && fsr::blit_encoded(cmd, t.image, raw_info->vk, size, VkRect2D{{x0, y0}, viewport}, dst, extent)) return true;
+    if (raw_info && fsr::blit_encoded(cmd, t.image, raw_info->vk, size, VkRect2D{{x0, y0}, viewport}, dst, out, at)) return true;
     VkImageBlit b{};
     b.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
     b.srcOffsets[0] = {x0, y0, 0};
     b.srcOffsets[1] = {x1, y1, 1};
     b.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    b.dstOffsets[1] = {static_cast<int32_t>(extent.width), static_cast<int32_t>(extent.height), 1};
+    b.dstOffsets[0] = {at.x, at.y, 0};
+    b.dstOffsets[1] = {at.x + static_cast<int32_t>(out.width), at.y + static_cast<int32_t>(out.height), 1};
     vkCmdBlitImage(cmd, t.image, VK_IMAGE_LAYOUT_GENERAL, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b,
                    VK_FILTER_LINEAR);
     return true;
+}
+
+// Display → Aspect ratio (live), like Eden's and the MH Rise port's: the picture in the largest rectangle of that shape
+// that fits the screen, centred, black around it. 16:9 is the game's own; Stretch to screen fills it. With a shape
+// other than 16:9 the game itself renders at it (loader/game_window.cpp, from the next start), unless HUD shape is
+// Stretched: then the 16:9 picture is stretched to it, HUD and all.
+void picture_rect(VkExtent2D screen, VkExtent2D* out, VkOffset2D* at) {
+    float aspect = 16.0f / 9.0f;
+    if (NVN_FLAG("aspect_4_3")) aspect = 4.0f / 3.0f;
+    else if (NVN_FLAG("aspect_16_10")) aspect = 16.0f / 10.0f;
+    else if (NVN_FLAG("aspect_21_9")) aspect = 21.0f / 9.0f;
+    else if (NVN_FLAG("aspect_stretch")) aspect = 0.0f;
+    *out = screen;
+    *at = {};
+    if (aspect <= 0.0f || !screen.width || !screen.height) return;
+    const float shape = static_cast<float>(screen.width) / static_cast<float>(screen.height);
+    if (shape > aspect + 0.01f) out->width = std::max(1u, static_cast<uint32_t>(std::lround(screen.height * aspect)));
+    else if (shape < aspect - 0.01f) out->height = std::max(1u, static_cast<uint32_t>(std::lround(screen.width / aspect)));
+    *at = {static_cast<int32_t>((screen.width - out->width) / 2), static_cast<int32_t>((screen.height - out->height) / 2)};
 }
 
 // DEPURACIÓN: copia una textura de color a RGBA8 en la CPU y la guarda como PPM en <datos>/volcados.

@@ -418,8 +418,9 @@ bool translate_stage(nvn::ProgramStage& out, uint64_t previous_stores = ~0ull, i
         // MediaTek phones. There, no subgroup operations in shaders: Eden emulates the votes as if each invocation were
         // its own warp. Quad operations are the exception (a quad is 4 invocations on any GPU): the game's own
         // derivatives still work (tools/patches/eden_quad_butterfly.py). PanVK (Mesa) handles 16 fine, so it keeps
-        // them. <data>/short_subgroups at translation: the device's, as before; <data>/no_quad_derivatives: no quads
-        // either. A new set of translations (the options are in the cache key).
+        // them. In MH Stories 2 the dark scenes on MediaTek turned out to be the BC textures (bcn.h), and the device's
+        // subgroups are faster, so this is opt-in: <data>/mali_subgroups at translation (Settings → Debug);
+        // <data>/no_quad_derivatives: no quads either. A new set of translations (the options are in the cache key).
         static const bool panvk = [c] {
             VkPhysicalDeviceDriverProperties driver{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
             VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
@@ -427,7 +428,7 @@ bool translate_stage(nvn::ProgramStage& out, uint64_t previous_stores = ~0ull, i
             if (vkGetPhysicalDeviceProperties2) vkGetPhysicalDeviceProperties2(c->gpu, &p2);
             return driver.driverID == VK_DRIVER_ID_MESA_PANVK;
         }();
-        if (options.subgroup_size < 32 && !panvk && !NVN_FLAG("short_subgroups")) {
+        if (options.subgroup_size < 32 && !panvk && NVN_FLAG("mali_subgroups")) {
             static bool logged = false;
             if (!logged) {
                 logged = true;

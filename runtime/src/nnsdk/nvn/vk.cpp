@@ -208,19 +208,13 @@ bool create(VkContext& c, bool system_driver) {
     features.robustBufferAccess = VK_FALSE;
     c.logic_op = features.logicOp == VK_TRUE;  // va encendida con el resto (pEnabledFeatures = features)
     // robustBufferAccess: a read past the end of a buffer gives 0 (as Maxwell's constant buffers do) instead of whatever
-    // memory is there. Adreno shrugs that off; an ARM Mali takes it as a GPU page fault, drops the whole batch of work
-    // (uploads included) and the picture goes black or dark until something rebuilds it (the MH Rise port saw the same).
-    // So on by default on Mali (vendor 0x13B5); <data>/no_robust turns it off there, <data>/robusto turns it on anywhere.
-    const auto data_flag = [](const char* name) {
-        const char* data = getenv("NIER_DATA");
-        return data && access((std::string(data) + "/" + name).c_str(), F_OK) == 0;
-    };
-    const bool arm = c.props.vendorID == 0x13B5;
+    // memory is there. MH Rise's port needs it on Mali (GPU page faults there); MH Stories 2 doesn't, and it costs
+    // speed, so it's opt-in: <data>/robusto at start-up (Settings → Debug → Guarded buffer reads).
     bool robust = false;
-    if (data_flag("robusto") || (arm && !data_flag("no_robust"))) {
+    if (nnsdk::ini::on("robusto")) {
         features.robustBufferAccess = VK_TRUE;
         robust = true;
-        NVN_LOG("robustBufferAccess: sí (%s)\n", arm ? "Mali" : "<datos>/robusto");
+        NVN_LOG("robustBufferAccess: sí (<datos>/robusto)\n");
     }
     NVN_LOG("límites: salidas de vértice %u, entradas de fragmento %u, geometry entradas %u salidas %u vértices %u\n",
             c.props.limits.maxVertexOutputComponents, c.props.limits.maxFragmentInputComponents,

@@ -29,7 +29,7 @@ uint32_t find_memory(uint32_t bits, VkMemoryPropertyFlags props) {
 class Fsr {
 public:
     bool record(VkCommandBuffer cmd, VkImageView src, VkExtent2D in, VkExtent2D viewport, VkImage dst, VkFormat format,
-                VkExtent2D out, bool easu) {
+                VkExtent2D out, bool easu, VkOffset2D at) {
         if (failed_ || !src || format != VK_FORMAT_R8G8B8A8_UNORM || NVN_FLAG("sin_fsr")) return false;
         if (!setup() || !images(out)) return false;
         if (!easu && !rcas_up_.pipeline) return false;  // sin la pasada única: quien llama hace el blit
@@ -75,13 +75,14 @@ public:
         VkImageCopy region{};
         region.srcSubresource = region.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
         region.extent = {out.width, out.height, 1};
+        region.dstOffset = {at.x, at.y, 0};
         vkCmdCopyImage(cmd, out_.image, VK_IMAGE_LAYOUT_GENERAL, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
         return true;
     }
 
     // Ver fsr.h. raw_: la copia UNORM de la textura de la ventana, de su tamaño (se crea una vez, la primera vez que hace falta).
     bool blit_encoded(VkCommandBuffer cmd, VkImage src, VkFormat raw_format, VkExtent2D in, VkRect2D rect, VkImage dst,
-                      VkExtent2D out) {
+                      VkExtent2D out, VkOffset2D at) {
         if (raw_failed_ || !src || !rect.extent.width || !rect.extent.height || rect.offset.x < 0 || rect.offset.y < 0 ||
             rect.offset.x + rect.extent.width > in.width || rect.offset.y + rect.extent.height > in.height)
             return false;
@@ -132,7 +133,8 @@ public:
         b.srcOffsets[0] = {rect.offset.x, rect.offset.y, 0};
         b.srcOffsets[1] = {rect.offset.x + static_cast<int32_t>(rect.extent.width),
                            rect.offset.y + static_cast<int32_t>(rect.extent.height), 1};
-        b.dstOffsets[1] = {static_cast<int32_t>(out.width), static_cast<int32_t>(out.height), 1};
+        b.dstOffsets[0] = {at.x, at.y, 0};
+        b.dstOffsets[1] = {at.x + static_cast<int32_t>(out.width), at.y + static_cast<int32_t>(out.height), 1};
         vkCmdBlitImage(cmd, raw_.image, VK_IMAGE_LAYOUT_GENERAL, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b,
                        VK_FILTER_LINEAR);
         return true;
@@ -307,13 +309,13 @@ Fsr g_fsr;
 }  // namespace
 
 bool record(VkCommandBuffer cmd, VkImageView src, VkExtent2D src_extent, VkExtent2D viewport, VkImage dst,
-            VkFormat dst_format, VkExtent2D dst_extent, bool easu) {
-    return g_fsr.record(cmd, src, src_extent, viewport, dst, dst_format, dst_extent, easu);
+            VkFormat dst_format, VkExtent2D dst_extent, bool easu, VkOffset2D at) {
+    return g_fsr.record(cmd, src, src_extent, viewport, dst, dst_format, dst_extent, easu, at);
 }
 
 bool blit_encoded(VkCommandBuffer cmd, VkImage src, VkFormat raw_format, VkExtent2D src_extent, VkRect2D rect, VkImage dst,
-                  VkExtent2D dst_extent) {
-    return g_fsr.blit_encoded(cmd, src, raw_format, src_extent, rect, dst, dst_extent);
+                  VkExtent2D dst_extent, VkOffset2D at) {
+    return g_fsr.blit_encoded(cmd, src, raw_format, src_extent, rect, dst, dst_extent, at);
 }
 
 }  // namespace nvn::fsr
