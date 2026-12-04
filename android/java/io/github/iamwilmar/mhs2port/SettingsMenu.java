@@ -140,7 +140,8 @@ final class SettingsMenu {
 
     private String[] sectionNames() {
         return new String[] {tr("Display", "显示"), tr("Graphics", "图形"), tr("GPU driver", "GPU 驱动"), tr("Frame generation", "帧生成"),
-                tr("Performance", "性能"), tr("Touch controls", "触控"), tr("Controller", "实体手柄"), tr("Debug", "调试")};
+                tr("Performance", "性能"), tr("Touch controls", "触控"), tr("Controller", "实体手柄"), tr("Game data", "游戏数据"),
+                tr("Debug", "调试")};
     }
 
     private void build() {
@@ -173,8 +174,28 @@ final class SettingsMenu {
             case 4: buildPerformance(); break;
             case 5: buildTouch(); break;
             case 6: buildController(); break;
+            case 7: buildGameData(); break;
             default: buildDebug(); break;
         }
+    }
+
+    // ---- Game data: the BCAT delivery cache (runtime/src/nnsdk/bcat.cpp) ------------------------------------------------
+
+    private void buildGameData() {
+        header(tr("Free DLC (BCAT)", "免费 DLC（BCAT）"));
+        File custom = folder != null ? new File(folder, "bcat/directories") : null;
+        boolean own = custom != null && custom.isDirectory();
+        note(own ? tr("Using the bcat folder in the data folder (bcat/directories).", "正在使用数据文件夹中的 bcat 文件夹（bcat/directories）。")
+                 : tr("Using the built-in free DLC set (title updates 1.2.1 to 1.5.1).", "正在使用内置的免费 DLC 数据（1.2.1 至 1.5.1 更新）。"));
+        flag(tr("Free DLC delivery", "免费 DLC 推送"),
+                tr("The game got its free DLC from Nintendo's delivery service (BCAT), which an offline phone never reaches, "
+                        + "so those items were missing. On: the port hands the game the delivery the console got, and the "
+                        + "free DLC unlocks at the title screen or when you load your save. A bcat folder in the data "
+                        + "folder (the emulators' layout: bcat/directories/...) is used instead when there is one. Takes "
+                        + "effect on the next start.",
+                        "游戏原本通过任天堂的推送服务（BCAT）获得免费 DLC，离线手机无法连接，因此缺少这些内容。开启后移植版会把主机收到的推送数据交给游戏，"
+                                + "免费 DLC 会在标题画面或读取存档时解锁。若数据文件夹中有 bcat 文件夹（模拟器格式：bcat/directories/...）则优先使用。下次启动生效。"),
+                "no_bcat", true);
     }
 
     private void buildDisplay() {
@@ -1675,7 +1696,7 @@ final class SettingsMenu {
         "lsfg_sin_guarda", "sin_sombras", "sombras_media", "sombras_baja", "resolution_240", "resolution_360", "resolution_432", "resolution_480",
         "resolution_576", "resolution_648", "resolution_720", "dynres_standard", "dynres_wide", "sin_precalentado", "sin_pipelines_async", "pipeline_threads_1", "pipeline_threads_2",
         "pipeline_threads_3", "pipeline_threads_6", "async_present", "gpu_unswizzle", "no_shader_record", "no_shader_warmup",
-        "migas", "capture_button", "short_subgroups", "no_robust", "perf_stats", "sin_prepase", "mali_subgroups", "robusto", "aspect_4_3", "aspect_21_9", "aspect_16_10", "aspect_stretch", "hud_stretch", "no_bc_astc", "bc_on_cpu", "sync_astc", "astc_cache_in_data_folder", "barreras_justas", "barrier_bits", "sin_aplazar_graficos", "no_adpf", "low_memory", "memory_saver", "sin_bindless_arrays",
+        "migas", "capture_button", "short_subgroups", "no_robust", "perf_stats", "sin_prepase", "no_bcat", "mali_subgroups", "robusto", "aspect_4_3", "aspect_21_9", "aspect_16_10", "aspect_stretch", "hud_stretch", "no_bc_astc", "bc_on_cpu", "sync_astc", "astc_cache_in_data_folder", "barreras_justas", "barrier_bits", "sin_aplazar_graficos", "no_adpf", "low_memory", "memory_saver", "sin_bindless_arrays",
         "sin_afinidad", "video_hw", "registro", "botones_xbox",
         "botones_retro", "sin_fps", TV_MODE, SYSTEM_BARS,
     };
