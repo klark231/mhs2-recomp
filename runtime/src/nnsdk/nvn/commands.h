@@ -429,6 +429,13 @@ void pin_critical_thread();
 // la quita a los críticos ni calienta los grandes (el SoC caliente baja la GPU). sin_afinidad: como estén.
 void pin_background_thread();
 void refresh_critical_threads();
+// Los hilos críticos ahora (os.cpp), para las pistas de rendimiento
+std::vector<pid_t> critical_threads();
+// Lo que dura un frame ahora (window.cpp: el límite de FPS del menú, o el intervalo que pide el juego), en ns
+int64_t frame_period_ns();
+// Pistas de rendimiento de Android (perf_hint.cpp, ADPF): una vez por frame del juego, desde el hilo que presenta.
+// <datos>/no_adpf (en vivo): apagadas
+void perf_hint_frame(int64_t period_ns);
 // Copia la textura de la ventana a la imagen del swapchain (la llama window.cpp al presentar).
 // Con FSR 1 (fsr.cpp) si el formato lo permite; si no, un blit lineal.
 bool blit_to_swapchain(Texture& texture, const VkRect2D& crop, VkImage swapchain_image, VkFormat format, VkExtent2D extent,

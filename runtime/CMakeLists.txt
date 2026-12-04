@@ -61,6 +61,7 @@ add_library(nnsdk SHARED
   src/nnsdk/nvn/texture.cpp
   src/nnsdk/nvn/vk.cpp
   src/nnsdk/nvn/driver.cpp
+  src/nnsdk/nvn/perf_hint.cpp
   src/nnsdk/nvn/window.cpp
   src/nnsdk/nvn/scene_resolution.cpp
   src/nnsdk/nvn/hud.cpp

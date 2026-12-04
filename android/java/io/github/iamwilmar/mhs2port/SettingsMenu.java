@@ -139,7 +139,7 @@ final class SettingsMenu {
     // ---- sections -------------------------------------------------------------------------------------------------------
 
     private String[] sectionNames() {
-        return new String[] {tr("Display", "显示"), tr("Graphics", "图形"), tr("Frame generation", "帧生成"),
+        return new String[] {tr("Display", "显示"), tr("Graphics", "图形"), tr("GPU driver", "GPU 驱动"), tr("Frame generation", "帧生成"),
                 tr("Performance", "性能"), tr("Touch controls", "触控"), tr("Controller", "实体手柄"), tr("Debug", "调试")};
     }
 
@@ -168,10 +168,11 @@ final class SettingsMenu {
         switch (section) {
             case 0: buildDisplay(); break;
             case 1: buildGraphics(); break;
-            case 2: buildFrameGen(); break;
-            case 3: buildPerformance(); break;
-            case 4: buildTouch(); break;
-            case 5: buildController(); break;
+            case 2: buildDriver(); break;
+            case 3: buildFrameGen(); break;
+            case 4: buildPerformance(); break;
+            case 5: buildTouch(); break;
+            case 6: buildController(); break;
             default: buildDebug(); break;
         }
     }
@@ -310,7 +311,6 @@ final class SettingsMenu {
     }
 
     private void buildGraphics() {
-        buildDriver();
         header(tr("Shadows", "阴影"));
         flag(tr("Shadows", "阴影"),
                 tr("Those of the characters, monsters and scenery. Off, the shadow map isn't drawn: less work for a weak "
@@ -343,6 +343,11 @@ final class SettingsMenu {
                         + "the GPU is short of time. Off: linear scaling, a little cheaper. Applies at once.",
                         "使用 AMD FSR 1 将游戏画面放大至屏幕，比普通缩放更清晰。GPU 时间不足时会自动降级。关闭后采用开销较低的线性缩放。立即生效。"),
                 "sin_fsr", true);
+        flag(tr("Texture arrays (bindless)", "纹理数组（无绑定）"),
+                tr("How shaders read many of the game's textures at once. Turn it off if your driver draws things black. "
+                        + "Shaders are translated again with the change; takes effect on the next start.",
+                        "控制着色器一次读取多张纹理的方式。若驱动导致物体显示为黑色可关闭。更改后着色器会重新翻译，下次启动生效。"),
+                "sin_bindless_arrays", true);
         exclusive(tr("Texture filtering", "纹理过滤"),
                 tr("Anisotropic filtering keeps textures sharp on the ground and walls seen at an angle. 16x is this port's "
                         + "default; 4x is a little lighter; off is the console's look. For new textures: reopen the game to see "
@@ -520,6 +525,24 @@ final class SettingsMenu {
     }
 
     private void buildPerformance() {
+        header(tr("GPU work", "GPU 负载"));
+        flag(tr("Skip empty GPU barriers", "跳过空 GPU 屏障"),
+                tr("Many of the GPU's full stops in a frame come right after another one with nothing in between, and still "
+                        + "make the GPU wait and flush. On: those are skipped (less waiting, a little less heat). Off by "
+                        + "default: if graphics glitch with it on, turn it off. Applies at once.",
+                        "帧中许多 GPU 完全屏障紧跟在另一个屏障之后，中间没有任务，却仍让 GPU 等待并刷新缓存。开启后跳过这些屏障（等待更少，发热略低）。默认关闭，若开启后画面异常请关闭。立即生效。"),
+                "barreras_justas", false);
+        flag(tr("Lighter GPU barriers", "更轻的 GPU 屏障"),
+                tr("Many of the game's GPU stops only ask the GPU to finish drawing pixels before drawing more, or only clear "
+                        + "caches. On: those wait for the pixel work only instead of the whole GPU, or are dropped (less "
+                        + "waiting, a little less heat). Off by default: if graphics glitch with it on, turn it off. Applies at once.",
+                        "游戏的许多 GPU 屏障只要求先画完像素，或只清理缓存。开启后这些屏障只等待像素部分而非整个 GPU，或直接跳过（等待更少，发热略低）。默认关闭，若开启后画面异常请关闭。立即生效。"),
+                "barrier_bits", false);
+        flag(tr("Async shaders", "异步着色器"),
+                tr("A shader the game hasn't used before is translated in the background, and what needs it shows a moment "
+                        + "late the first time. Off: the game stops until it's translated (a short freeze).",
+                        "后台翻译首次出现的着色器，对应物体可能稍晚显示。关闭后游戏会等待翻译完成（短暂卡顿）。"),
+                "sin_aplazar_graficos", true);
         header(tr("Performance", "性能"));
         flag(tr("Shader warm-up", "着色器预热"),
                 tr("At start-up, builds the pipelines the game used before (the shader cache in the data folder), so new "
@@ -576,6 +599,21 @@ final class SettingsMenu {
     // The shader pack (ShaderPack, program.cpp): the game's compute shaders, kept as they're first used and translated
     // again in the background when the cache starts over (a new build, a new phone), and the caches to carry along
     private void shaderPack() {
+        header(tr("Memory", "内存"));
+        flag(tr("Performance hints", "性能提示"),
+                tr("Tells Android how long each frame should take and how much work it took, so it raises the clocks in "
+                        + "time instead of letting them drop on every wait (Android 13 or newer). Usually a steadier pace. "
+                        + "Applies at once.", "向 Android 13 及以上报告每帧的目标和实际耗时，帮助系统及时调频，使帧间隔更稳定。立即生效。"),
+                "no_adpf", true);
+        flag(tr("Low memory", "低内存模式"),
+                tr("Smaller caches, as on a phone with less than 5 GB (it's already like that there). Takes effect on the "
+                        + "next start.", "减小缓存。内存不足 5 GB 的设备默认启用。下次启动生效。"),
+                "low_memory", false);
+        flag(tr("Memory saver", "内存回收"),
+                tr("When the phone has less than 800 MB free, textures nothing has drawn for 20 seconds are let go and "
+                        + "loaded again when they're needed (a short hitch then). For phones where Android closes the game "
+                        + "after a while. Applies at once.", "设备可用内存低于 800 MB 时，释放 20 秒内未使用的纹理，需要时重新加载（届时可能短暂卡顿）。适用于游戏运行一段时间后被系统关闭的手机。立即生效。"),
+                "memory_saver", false);
         header(tr("Shader pack", "着色器包"));
         if (folder == null) return;
         ShaderPack.Info pack = ShaderPack.installed(folder);
@@ -1513,6 +1551,7 @@ final class SettingsMenu {
         "lsfg_sin_guarda", "sin_sombras", "sombras_media", "sombras_baja", "resolution_240", "resolution_360", "resolution_432", "resolution_480",
         "resolution_576", "resolution_648", "resolution_720", "dynres_standard", "dynres_wide", "sin_precalentado", "sin_pipelines_async", "pipeline_threads_1", "pipeline_threads_2",
         "pipeline_threads_3", "pipeline_threads_6", "async_present", "gpu_unswizzle", "no_shader_record", "no_shader_warmup",
+        "barreras_justas", "barrier_bits", "sin_aplazar_graficos", "no_adpf", "low_memory", "memory_saver", "sin_bindless_arrays",
         "sin_afinidad", "video_hw", "registro", "botones_xbox",
         "botones_retro", "sin_fps", TV_MODE, SYSTEM_BARS,
     };

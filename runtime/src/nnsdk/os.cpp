@@ -2073,6 +2073,13 @@ void pin_background_thread() {
     if (CPU_COUNT(&little) > 0) sched_setaffinity(0, sizeof little, &little);
 }
 
+std::vector<pid_t> critical_threads() {
+    std::lock_guard lock(g_critical_m);
+    std::vector<pid_t> tids;
+    for (const CriticalThread& t : g_critical) tids.push_back(t.tid);
+    return tids;
+}
+
 void refresh_critical_threads() {
     static std::atomic<int64_t> next{0};
     const int64_t now = now_ns();

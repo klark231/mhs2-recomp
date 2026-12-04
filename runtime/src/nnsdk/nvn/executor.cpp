@@ -35,6 +35,7 @@
 #include <shared_mutex>
 #include <string>
 #include <fstream>
+#include <sys/sysinfo.h>
 #include <type_traits>
 #include <unordered_map>
 
@@ -98,6 +99,18 @@ constexpr int kMaxUniforms = 18, kMaxTextures = 32, kMaxStorage = 16, kMaxVertex
 constexpr uint32_t kImageHandleBase = 0x128;
 constexpr VkDeviceSize kStagingChunk = 16 << 20;  // también lo más grande que cabe en una reserva
 constexpr VkDeviceSize kFreeStagingBytes = 128 << 20;  // trozos de staging sueltos que se guardan para reutilizar
+// Un teléfono con poca RAM (menos de 5 GB en total, o <datos>/low_memory; Settings → Performance → Low memory; de MH
+// Rise): lo que se guarda por si acaso (los trozos de staging sueltos y los espejos de buffers), a la mitad.
+bool low_memory() {
+    static const bool low = [] {
+        struct sysinfo si {};
+        const uint64_t total = sysinfo(&si) == 0 ? uint64_t{si.totalram} * si.mem_unit : 0;
+        const bool on = (total && total < (5ull << 30)) || NVN_FLAG("low_memory");
+        if (on) NVN_LOG("poca memoria (%llu MB): reservas de staging y espejos a la mitad\n", (unsigned long long)(total >> 20));
+        return on;
+    }();
+    return low;
+}
 constexpr int kLoggedDraws = 12;
 
 std::recursive_mutex g_mutex;  // el estado del ejecutor (y lo que lee de las texturas y samplers del juego)
@@ -813,7 +826,7 @@ private:
         FreeChunks& f = free_chunks();
         {
             std::lock_guard lock(f.m);
-            if (f.bytes + ch.size <= kFreeStagingBytes) {
+            if (f.bytes + ch.size <= (low_memory() ? kFreeStagingBytes / 2 : kFreeStagingBytes)) {
                 f.chunks.push_back(ch);
                 f.bytes += ch.size;
                 return;
@@ -1701,8 +1714,14 @@ private:
     // Lo que la CPU escribió en la textura con WriteTexels desde la última vez (antes de mirar si hay que subirla).
     // true si había algo.
     bool apply_texel_writes(Texture& t);
-    void barrier();
-    void full_barrier();
+    void barrier(bool fragments_only = false);
+    void full_barrier(bool fragments_only = false);
+    // <datos>/barrier_bits (Settings → Performance → Lighter GPU barriers; from MH Rise): a barrier of NVN's that orders
+    // nothing (only 0x10-0x80, caches) is dropped, and one that only orders fragments (0x2/0x4 without 0x1 or 0x8) waits
+    // for the fragment stages, not for everything
+    bool skip_unordered_barriers_ = false;
+    bool pending_fragments_only_ = false;  // the deferred barrier only orders fragments
+    bool fragments_barrier_open_ = false;  // a fragments-only one since the last full one
     void nvn_barrier(int bits);
     // full_area: renderArea entero aunque la mirada adelante diga otra cosa (borrados dentro del pase).
     bool ensure_render_pass(bool full_area = false);
@@ -3635,6 +3654,8 @@ private:
     uint64_t pool_memo_generation_ = ~0ull;
     int pool_memo_next_ = 0;
     void reap_mirrors();
+    void trim_memory();      // memory_saver (Settings → Performance → Memory saver; from MH Rise)
+    uint64_t trim_frame_ = 0;
     // Cuántos overlays tocan cada bloque de 64 KB (por hash: una colisión solo hace mirar el mapa). Casi todas las
     // búsquedas fallan, y así se descartan sin recorrer el mapa. Todo cambio de overlays_ pasa por aquí.
     uint32_t overlay_filter_[1 << 16] = {};
@@ -4358,6 +4379,7 @@ void Executor::begin() {
         buffer_cache_.reap(completed_.load(std::memory_order_acquire), generations_);
         reap_retired();
         reap_mirrors();
+        trim_memory();
     }
     // Los command buffers de los demás envíos ya terminados, a ReiniciaCmd (reset_loop): los reinicia mientras aquí se graba
     // este. Después de liberar lo retirado, para que lo que se acaba de destruir arriba no coincida con sus reinicios.
@@ -6113,7 +6135,9 @@ void Executor::read_flags() {
     low_table_ = !NVN_FLAG("sin_tabla_baja");
     separate_tables_ = !NVN_FLAG("sin_tablas_separadas");
     scan_per_pass_ = NVN_FLAG("mirada_por_pase");
-    skip_redundant_barriers_ = pass_end_is_barrier_ || NVN_FLAG("barreras_justas");
+    // Settings → Performance → Skip empty GPU barriers: barreras_justas, or tight_barriers (MH Rise's name)
+    skip_redundant_barriers_ = pass_end_is_barrier_ || NVN_FLAG("barreras_justas") || NVN_FLAG("tight_barriers");
+    skip_unordered_barriers_ = NVN_FLAG("barrier_bits");
     recycle_overlays_ = !NVN_FLAG("sin_huecos_overlays");
     discard_skip_ = NVN_FLAG("sin_descarte");
     occl_on_ = !NVN_FLAG("muestras_falsas");
@@ -6677,6 +6701,7 @@ bool Executor::ensure_image(Texture& t, VkCommandBuffer cmd) {
                     static_cast<unsigned long long>(frame_), t.desc.width, t.desc.height, t.desc.format, t.desc.flags, t.desc.levels,
                     t.desc.stride, static_cast<void*>(t.storage));
     }
+    t.used_frame = frame_;
     if (t.image) return true;
     if (t.vk_failed || frame_ < t.retry_frame) return false;
     LoadTimer timer(*this, kLdImage);
@@ -8518,7 +8543,7 @@ void Executor::end_render_pass() {
     if (crumbs_passes_) crumb_end();
     if (pending_barrier_) {  // la barrera de NVN aplazada (nvn_barrier)
         pending_barrier_ = false;
-        full_barrier();
+        full_barrier(pending_fragments_only_);
     }
     readback_1x1_targets();  // solo graba la copia: no toca los overlays (occl_flush va en lo más alto)
 }
@@ -8780,7 +8805,7 @@ void Executor::readback_1x1_targets() {
     }
 }
 
-void Executor::full_barrier() {
+void Executor::full_barrier(bool fragments_only) {
     storage_since_barrier_ = false;
     // Perfil y barreras_justas (ver gpu_work_): sin nada grabado desde la última, o (_pase) desde el final de un pase.
     prof_full_barriers_++;
@@ -8792,20 +8817,33 @@ void Executor::full_barrier() {
         gpu_work_ = work_after_pass_ = false;
         return;
     }
-    gpu_work_ = work_after_pass_ = false;
     VkMemoryBarrier b{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
     b.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
     b.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+    if (fragments_only) {
+        // Solo lo de fragmentos: lo de antes sigue sin ordenar con vértices, compute o copias. Por eso gpu_work_ se
+        // queda como está: una barrera completa justo detrás no cuenta como vacía para barreras_justas.
+        fragments_barrier_open_ = true;
+        constexpr VkPipelineStageFlags kFragments =
+            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+            VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+        vkCmdPipelineBarrier(cmd_, kFragments, kFragments, 0, 1, &b, 0, nullptr, 0, nullptr);
+        return;
+    }
+    gpu_work_ = work_after_pass_ = false;
+    fragments_barrier_open_ = false;
     vkCmdPipelineBarrier(cmd_, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &b, 0,
                          nullptr, 0, nullptr);
 }
 
-void Executor::barrier() {
+void Executor::barrier(bool fragments_only) {
+    // La aplazada va en esta: solo de fragmentos si las dos lo son
+    if (pending_barrier_) fragments_only = fragments_only && pending_fragments_only_;
     pending_barrier_ = false;  // esta la cubre
     if (!split_why_) split_why_ = "barrera";
     end_render_pass();
     st_.rt_dirty = true;
-    full_barrier();
+    full_barrier(fragments_only);
 }
 
 // La sombra de un adjunto (ver AttachmentShadow): una imagen con la misma descripción, creada la primera vez y rehecha si la
@@ -9708,6 +9746,8 @@ void Executor::nvn_barrier(int bits) {
     // (en vivo) la copia sigue valiendo: exacto salvo donde dos de esos draws se solapan en el mismo píxel.
     if (bits & 0x4) tiled_barrier_ = true;  // realimentación: el draw que sigue lee adjuntos en su propio píxel
     if (!(bits == 0x4 && tiled_fast_)) shadow_gen_++;
+    if (!(bits & 0xf) && skip_unordered_barriers_) return;  // barrier_bits: solo cachés, aquí no hay nada que invalidar
+    const bool fragments_only = skip_unordered_barriers_ && !(bits & 0x9);
     const bool lazy = opt_.barrera_perezosa && in_render_pass_ && !st_.rt_dirty && !storage_since_barrier_;
     if (frame_ == trace_frame_) NVN_LOG("F barrera 0x%x%s\n", bits, lazy ? " aplazada" : "");
     if (!lazy) {
@@ -9716,9 +9756,10 @@ void Executor::nvn_barrier(int bits) {
             split_why_ = !opt_.barrera_perezosa ? "barrera (sin_barrera_perezosa)"
                          : st_.rt_dirty         ? "barrera con targets nuevos"
                                                 : "barrera tras escribir storage en el pase";
-        barrier();
+        barrier(fragments_only);
         return;
     }
+    pending_fragments_only_ = pending_barrier_ ? pending_fragments_only_ && fragments_only : fragments_only;
     pending_barrier_ = true;
     prof_barriers_deferred_++;
 }
@@ -14577,7 +14618,7 @@ const Executor::Mirror* Executor::mirror(uint64_t address, uint64_t size, VkDevi
             retired_mirrors_.push_back(std::move(it->second));
             mirrors_.erase(it);
         }
-        if (mirror_bytes_ + size > kMirrorBudget) {
+        if (mirror_bytes_ + size > (low_memory() ? kMirrorBudget / 2 : kMirrorBudget)) {
             static int logged = 0;
             if (nvn::first_times(logged, 4)) NVN_LOG("espejos: sin presupuesto para %llu MB más\n", static_cast<unsigned long long>(size >> 20));
             return nullptr;
@@ -16165,6 +16206,9 @@ void Executor::dispatch(const cmd::Dispatch& v) {
         vkCmdFillBuffer(cmd_, crumb_buffer_, 8, 4, ++fill_count_);
     }
     note_gpu_work();
+    // Un compute tras una barrera que solo ordenó fragmentos (barrier_bits): lo dibujado antes puede no haber acabado
+    // todavía; por si el juego cuenta con eso, la completa.
+    if (fragments_barrier_open_) full_barrier();
     if (gpu_groups)
         vkCmdDispatchIndirect(cmd_, gpu_groups, gpu_groups_offset);
     else
@@ -16956,6 +17000,53 @@ long available_kb() {
     return kb;
 }
 }  // namespace
+
+// memory_saver: with the phone short of memory (300-500 MB free, then Android's low memory killer), the GPU copies of
+// textures nothing asked for in the last 20 seconds go, and so do the mirrors no submit read in the last second. The
+// texels are still in the game's memory: the next use makes the image again and uploads it, as the first time (a short
+// hitch when coming back to them instead of the game getting killed). Anything the GPU wrote stays. Checked every two
+// seconds, only below 800 MB free. (From MH Rise's port.)
+void Executor::trim_memory() {
+    if (frame_ < trim_frame_ || !NVN_FLAG("memory_saver")) return;
+    trim_frame_ = frame_ + 60;
+    constexpr long kBelowKb = 800 * 1024;
+    const long kb = available_kb();
+    if (kb < 0 || kb > kBelowKb) return;
+    std::vector<Texture*> idle;
+    g_textures.find_if([&](const void*, Texture& t) {
+        if (t.image && t.memory.memory && t.storage && t.uploaded && !t.gpu_written && t.gpu_bytes >= (256u << 10) &&
+            t.used_frame + 600 < frame_)
+            idle.push_back(&t);
+        return false;
+    });
+    uint64_t texture_bytes = 0;
+    for (Texture* t : idle) {
+        texture_bytes += t->gpu_bytes;
+        retire_texture(*t);
+        // A new serial, as after nvnTextureInitialize: the views of the old image go with it in reap_retired, and the
+        // next use makes new ones. Not uploaded: whatever asks for it uploads all of it.
+        t->serial = next_texture_serial();
+        t->uploaded = false;
+        t->level_hash_image = VK_NULL_HANDLE;
+    }
+    const uint64_t done = completed_.load(std::memory_order_acquire);
+    uint64_t mirror_bytes = 0;
+    for (auto it = mirrors_.begin(); it != mirrors_.end();)
+        if (it->second.used_frame + 30 < frame_ && it->second.used_submit <= done) {
+            mirror_bytes += it->second.size;
+            mirror_bytes_ -= it->second.size;
+            destroy_mirror(it->second);
+            it = mirrors_.erase(it);
+        } else {
+            ++it;
+        }
+    if (idle.empty() && !mirror_bytes) return;
+    static int logged = 0;
+    if (logged++ < 40)
+        NVN_LOG("low on memory (%ld MB free): let go of %zu idle textures (%llu MB) and %llu MB of mirrors\n", kb / 1024,
+                idle.size(), static_cast<unsigned long long>(texture_bytes >> 20),
+                static_cast<unsigned long long>(mirror_bytes >> 20));
+}
 
 // La pipeline de la clave si el precalentado ya la creó. Si la está creando ahora, se espera como mucho 20 ms (crearla aquí
 // costaría lo mismo); si no llega, la crea el ejecutor y el hilo tira la suya. En cualquier otro caso se anota que la

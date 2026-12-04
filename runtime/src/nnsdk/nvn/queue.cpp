@@ -180,6 +180,7 @@ void nvnQueuePresentTexture(void*, void* window, int index) {
         nvn::pin_critical_thread();
     }
     nvn::refresh_critical_threads();
+    nvn::perf_hint_frame(nvn::frame_period_ns());
     nvn::note_game_present();  // el número de frame del juego (reproducción en diferido: commands.h)
     nnsdk::frame_queued();     // y el de nn::vi (ListFrameHistory)
     const auto diag_t0 = std::chrono::steady_clock::now();

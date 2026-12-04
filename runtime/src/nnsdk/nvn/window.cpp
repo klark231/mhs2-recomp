@@ -6,6 +6,7 @@
 #include <pthread.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -1777,6 +1778,12 @@ struct AsyncPresenter {
 AsyncPresenter g_presenter_thread;
 }  // namespace
 
+namespace {
+std::atomic<int64_t> g_frame_period_ns{33'333'333};
+}  // namespace
+
+int64_t nvn::frame_period_ns() { return g_frame_period_ns.load(std::memory_order_relaxed); }
+
 void nvn::present(Window& w, int index) {
     VkContext* c = vk();
     if (!c || index < 0 || index >= static_cast<int>(w.textures.size())) return;
@@ -1817,6 +1824,7 @@ void nvn::present(Window& w, int index) {
         const int interval = capped ? 1 : std::max(w.present_interval, 2);
         set_present_interval(interval);
         const int64_t period_ns = capped ? 1'000'000'000LL / cap : 16'666'667LL * interval;
+        g_frame_period_ns.store(period_ns, std::memory_order_relaxed);
         dynamic_resolution(static_cast<int>((period_ns + 8'333'333) / 16'666'667));
         scene_resolution(period_ns);
         xc3_resolution();

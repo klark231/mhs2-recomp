@@ -96,6 +96,7 @@ struct Texture {
     VkImage image = VK_NULL_HANDLE;
     GpuAllocation memory;  // dentro de un bloque compartido o propia (gpu_memory.h)
     uint64_t gpu_bytes = 0;
+    uint64_t used_frame = 0;  // last executor frame anything asked for its image (memory_saver)
     VkFormat vk_format = VK_FORMAT_UNDEFINED;
     VkImageAspectFlags aspect = 0;
     uint32_t layers = 1;
