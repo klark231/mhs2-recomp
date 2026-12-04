@@ -439,6 +439,8 @@ void next_frame();
 // ReportCounter), con un número que sube con cada uno (true si hay uno más nuevo que `serial`), y el ejecutor del último
 // frame presentado (la suma de sus envíos).
 bool game_gpu_frame(uint64_t& serial, int64_t& ns);
+// MH Stories 2's scene resolution (scene_resolution.cpp: Settings → Display → Resolution), once per presented frame
+void scene_resolution(int64_t period_ns);
 uint64_t last_frame_run_ns();
 // La GPU ocupada entre los dos sellos del último frame del juego que se pudo medir (Executor::busy_end) y el tramo entre
 // ellos, con un número que sube con cada uno (true si hay uno más nuevo que `serial`). El número se publica el último:

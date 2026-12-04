@@ -1602,6 +1602,7 @@ void nvn::present(Window& w, int index) {
         set_present_interval(interval);
         const int64_t period_ns = capped ? 1'000'000'000LL / cap : 16'666'667LL * interval;
         dynamic_resolution(static_cast<int>((period_ns + 8'333'333) / 16'666'667));
+        scene_resolution(period_ns);
         xc3_resolution();
         if (period_ns != logged_period) {
             NVN_LOG("ritmo de presentación: %.1f ms por frame (%.0f fps)%s\n", period_ns / 1e6, 1e9 / period_ns,

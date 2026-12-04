@@ -537,6 +537,7 @@ void nvnCommandBufferClearDepthStencil(void* cmd, float depth, nvn::Boolean dept
 
 void nvnCommandBufferSetViewport(void* cmd, int x, int y, int w, int h) {
     if (nvn::res_probe::scene_size(w, h)) nvn::res_probe::hit("SetViewport", w, h);
+    nvn::res_probe::scene_viewport(reinterpret_cast<uintptr_t>(__builtin_return_address(0)) & 0x0000FFFFFFFFFFFFull, w, h);
     record(cmd, cmd::Viewport{0, float(x), float(y), float(w), float(h)});
 }
 void nvnCommandBufferSetViewports(void* cmd, int first, int count, const float* rects) {

@@ -65,6 +65,17 @@ inline void scan_main_data() {
     NVN_LOG("[res probe] main data searched: %d match(es)\n", hits);
 }
 
+// The scene's viewport (set by the game at main+0x1387818 in 1.5.2, from the probe): its size each time it changes, to
+// see when the game takes a new scene resolution (scene_resolution.cpp)
+inline void scene_viewport(uintptr_t caller, int w, int h) {
+    const uint8_t* base = nnsdk::host().main_base;
+    if (!base || caller - reinterpret_cast<uintptr_t>(base) != 0x1387818) return;
+    static std::atomic<uint64_t> last{0};
+    static std::atomic<int> logged{0};
+    const uint64_t now = (static_cast<uint64_t>(static_cast<uint32_t>(w)) << 32) | static_cast<uint32_t>(h);
+    if (last.exchange(now) != now && logged.fetch_add(1) < 60) NVN_LOG("scene viewport now %dx%d\n", w, h);
+}
+
 // Logs where in the game's code this came from, once per distinct chain (at most 8 per kind of call).
 [[gnu::noinline]] inline void hit(const char* what, int w, int h) {
     const uint8_t* base = nnsdk::host().main_base;

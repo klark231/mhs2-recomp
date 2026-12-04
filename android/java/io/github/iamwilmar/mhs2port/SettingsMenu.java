@@ -217,6 +217,31 @@ final class SettingsMenu {
                     activity.restartGame();
                 });
 
+        header(tr("Resolution", "分辨率"));
+        note(tr("The game's 3D resolution. In handheld mode it draws the scene at 900x540 inside a 720p picture, which is "
+                + "then scaled to the screen. Higher: sharper, and more work for the GPU. Experimental: if the picture breaks, "
+                + "set it back to 540p and send log.txt.", "游戏的 3D 分辨率。掌机模式以 900×540 绘制场景，放在 720p 画面中，再缩放至屏幕。提高分辨率会让画面更清晰，也会增加 GPU 负载。实验功能：如画面异常，请改回 540p 并发送 log.txt。"));
+        exclusive(tr("Base resolution", "基础分辨率"),
+                tr("540p is the game's own. Lower: blurrier, much less GPU work, for weak phones. 720p draws the whole scene "
+                        + "at 1280x720, with no scaling inside the game. In docked mode the same steps apply to the game's "
+                        + "docked resolution. Applies at once, or after the next area load.", "游戏默认 540p。调低可减少 GPU 负载；720p 以 1280×720 直接绘制场景。底座模式按其基础分辨率同比例调整。立即生效，或在下次读取区域后生效。"),
+                new String[] {"540p (900x540)", "240p (400x240)", "360p (600x360)", "432p (720x432)", "480p (800x480)",
+                        "576p (960x576)", "648p (1080x648)", "720p (1280x720)"},
+                new String[] {null, "resolution_240", "resolution_360", "resolution_432", "resolution_480", "resolution_576",
+                        "resolution_648", "resolution_720"});
+        flag(tr("Docked mode", "底座模式"),
+                tr("The game thinks it's on the dock: its TV picture (1080p output, about twice the pixels of handheld) and "
+                        + "your controls as player 1's Pro Controller. Much more work for the GPU: for strong phones. Takes "
+                        + "effect on the next start.", "使用主机的电视模式（1080p 输出，像素约为掌机的两倍），控制器作为玩家一的 Pro 手柄。GPU 负载较高，下次启动生效。"),
+                TV_MODE, false);
+        exclusive(tr("Dynamic resolution", "动态分辨率"),
+                tr("If the GPU can't finish a frame in time, the resolution goes down in steps and back up when there's "
+                        + "room. Standard: down to 73 % of the base. Wide: down to half (for weak phones). Off: always the "
+                        + "base. Experimental, off by default for now. Applies at once.",
+                        "GPU 来不及完成一帧时逐级降低分辨率，有余力时再升高。标准：最低为基础分辨率的 73%。宽范围：最低为一半（适合弱机）。关闭：固定为基础分辨率。实验功能，目前默认关闭。立即生效。"),
+                new String[] {tr("Off", "关闭"), tr("Standard", "标准"), tr("Wide", "宽范围")},
+                new String[] {null, "dynres_standard", "dynres_wide"});
+
         header(tr("Screen", "屏幕"));
         appToggle(tr("Expand into the cutout", "使用摄像头挖孔区域"),
                 tr("Use the strip beside the camera cutout too. Off: Android keeps the picture clear of it. Takes effect on "
@@ -284,17 +309,6 @@ final class SettingsMenu {
     }
 
     private void buildGraphics() {
-        header(tr("Resolution", "分辨率"));
-        note(tr("The game's 3D resolution. In handheld mode it draws the scene at 900x540 inside a 720p picture, which is "
-                + "then scaled to your screen (FSR below). TV mode is the console on its dock: a 1080p picture with a sharper "
-                + "scene, and much more work for the GPU.", "游戏的 3D 分辨率。掌机模式下以 900×540 绘制场景，放在 720p 画面中，再缩放到屏幕（见下方 FSR）。电视模式即主机插在底座上：1080p 画面、更清晰的场景，GPU 负载高得多。"));
-        exclusive(tr("Base resolution", "基础分辨率"),
-                tr("Handheld: the console's own, 900x540 scene in a 720p picture. TV: the docked picture, 1080p, and your "
-                        + "controls as player 1's Pro Controller; for strong phones. Takes effect on the next start.",
-                        "掌机：主机原生，720p 画面中的 900×540 场景。电视：底座画面，1080p，操作作为玩家一的 Pro 手柄；适合高性能手机。下次启动生效。"),
-                new String[] {tr("Handheld (720p)", "掌机（720p）"), tr("TV (1080p)", "电视（1080p）")},
-                new String[] {null, TV_MODE});
-
         header(tr("Shadows", "阴影"));
         flag(tr("Shadows", "阴影"),
                 tr("Those of the characters, monsters and scenery. Off, the shadow map isn't drawn: less work for a weak "
@@ -1276,7 +1290,8 @@ final class SettingsMenu {
     private static final String[] SWITCHES = {
         "60fps", "fps_20", "fps_25", "fps_40", "fps_45", "sin_fsr", "af_4x", "sin_af", "no_hud_frametime", "no_hud_cpu",
         "no_hud_gpu", "no_hud_ram", "no_hud_heat", "no_hud_shaders", "lsfg", "lsfg_flujo_50", "lsfg_flujo_100", "lsfg_media",
-        "lsfg_sin_guarda", "sin_sombras", "sombras_media", "sombras_baja", "sin_precalentado", "sin_pipelines_async", "sin_afinidad", "video_hw", "registro", "botones_xbox",
+        "lsfg_sin_guarda", "sin_sombras", "sombras_media", "sombras_baja", "resolution_240", "resolution_360", "resolution_432", "resolution_480",
+        "resolution_576", "resolution_648", "resolution_720", "dynres_standard", "dynres_wide", "sin_precalentado", "sin_pipelines_async", "sin_afinidad", "video_hw", "registro", "botones_xbox",
         "botones_retro", "sin_fps", TV_MODE, SYSTEM_BARS,
     };
 
