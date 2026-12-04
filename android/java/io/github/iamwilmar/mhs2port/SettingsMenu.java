@@ -675,6 +675,40 @@ final class SettingsMenu {
                         "A、B、X、Y 的读取方式。自动：多数手柄按位置读取（Android 的方式），Retroid 按其 Xbox / Retro 模式读取。若 A、B 颠倒可更改。"),
                 new String[] {tr("Automatic", "自动"), tr("By position (Xbox)", "按位置（Xbox）"), tr("By name (Nintendo)", "按名称（任天堂）")},
                 new String[] {null, "botones_xbox", "botones_retro"});
+        flag(tr("GPU breadcrumbs", "GPU 执行标记"),
+                tr("Marks before and after each pass on the GPU, so when the driver drops the work (black screen, a GPU "
+                        + "hang) log.txt says which pass it stopped in. Not part of the verbose log. Slower. Takes effect "
+                        + "on the next start.", "在 GPU 上每个渲染阶段前后写入标记，驱动丢弃任务（黑屏、GPU 卡死）时 log.txt 会显示停在哪个阶段。不包含在详细日志中。会变慢。下次启动生效。"),
+                "migas", false);
+        action(tr("Profile one GPU frame", "分析一帧 GPU 耗时"),
+                tr("Writes how long each pass of the next frame takes on the GPU to log.txt (\"perfil GPU\" lines). Use it "
+                        + "where the game is slow.", "将下一帧各渲染阶段的 GPU 耗时写入 log.txt（「perfil GPU」行）。请在游戏较慢的位置使用。"),
+                () -> {
+                    reportStatus = BugReport.trigger(folder, "perfil_gpu", "")
+                            ? tr("GPU profile requested: it's in log.txt in a moment.", "已请求 GPU 分析，稍后写入 log.txt。")
+                            : tr("Couldn't write the request.", "无法写入请求。");
+                    dialog.dismiss();
+                });
+        header(tr("Bug report", "问题报告"));
+        note(tr("Stand where the problem shows, tap Capture this frame, wait a few seconds, then Save the bug report and "
+                + "send the zip from your Download folder.", "在能看到问题的位置点「捕获当前帧」，稍等几秒，再保存错误报告。压缩包位于下载目录。"));
+        action(tr("Capture this frame", "捕获当前帧"),
+                tr("Saves the next frame's pictures (every render target, depth and shadow maps) and a trace of its draws "
+                        + "to the log. The game stutters for a moment. Old captures are cleared first.",
+                        "保存下一帧的渲染目标、深度、阴影纹理及绘制记录。捕获时会短暂停顿，并先清理旧捕获。"),
+                () -> {
+                    BugReport.capture(folder);
+                    reportStatus = tr("Frame captured. Wait a few seconds before saving the report.", "已请求捕获，请稍等几秒再保存报告。");
+                    dialog.dismiss();
+                });
+        toggle(tr("Capture button", "悬浮捕获按钮"),
+                tr("A small round button over the game, so a frame can be captured right where the problem shows without "
+                        + "opening this menu. Tap it to capture, hold it to save the report, drag it out of the way.",
+                        "轻点悬浮按钮可捕获当前帧，长按可保存报告，拖动可调整位置。"),
+                () -> Ini.fileOn(folder, CaptureButton.SWITCH) ? 1 : 0, v -> {
+                    Ini.setFile(folder, CaptureButton.SWITCH, v != 0);
+                    activity.showCapture();
+                });
         action(tr("Save bug report", "保存错误报告"),
                 tr("Puts log.txt, the last session's log and the settings in Download/mhs2-report.zip, to attach to an "
                         + "issue on GitHub.", "将 log.txt、上次会话的日志和设置保存到 Download/mhs2-report.zip，可附加到 GitHub issue。"),
@@ -1551,7 +1585,7 @@ final class SettingsMenu {
         "lsfg_sin_guarda", "sin_sombras", "sombras_media", "sombras_baja", "resolution_240", "resolution_360", "resolution_432", "resolution_480",
         "resolution_576", "resolution_648", "resolution_720", "dynres_standard", "dynres_wide", "sin_precalentado", "sin_pipelines_async", "pipeline_threads_1", "pipeline_threads_2",
         "pipeline_threads_3", "pipeline_threads_6", "async_present", "gpu_unswizzle", "no_shader_record", "no_shader_warmup",
-        "barreras_justas", "barrier_bits", "sin_aplazar_graficos", "no_adpf", "low_memory", "memory_saver", "sin_bindless_arrays",
+        "migas", "capture_button", "barreras_justas", "barrier_bits", "sin_aplazar_graficos", "no_adpf", "low_memory", "memory_saver", "sin_bindless_arrays",
         "sin_afinidad", "video_hw", "registro", "botones_xbox",
         "botones_retro", "sin_fps", TV_MODE, SYSTEM_BARS,
     };

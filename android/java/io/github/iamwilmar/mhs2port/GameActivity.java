@@ -16,6 +16,7 @@ import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.view.InputDevice;
 import android.view.KeyEvent;
+import android.view.Gravity;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
@@ -45,6 +46,8 @@ public final class GameActivity extends NativeActivity implements TouchPad.Host 
     private Controls controls;
     private TouchPad pad;
     private boolean shown;
+    private CaptureButton capture;  // the floating capture button, while Debug → Capture button is on
+    private WindowManager.LayoutParams captureLp;
     private Vibrator vibrator;
     private Rumble rumbler;  // the controller's motors (Rumble.java)
     private InputManager inputs;
@@ -193,6 +196,7 @@ public final class GameActivity extends NativeActivity implements TouchPad.Host 
         try {
             getWindowManager().addView(pad, lp);
             shown = true;
+            showCapture();
         } catch (RuntimeException e) {
             // (without the panel the game still has the controller and the HUD panel, as before)
             System.err.println("[controles] couldn't add the touch controls' window: " + e);
@@ -261,6 +265,59 @@ public final class GameActivity extends NativeActivity implements TouchPad.Host 
         if (rumbler != null) rumbler.stop();  // (a controller left buzzing in the background)
         if (controls != null) controls.saveNow();  // (the app may not come back: swiped away from recents, killed for memory)
         super.onPause();
+    }
+
+    // The capture button goes in its own small window above the controls' one, only as big as the button, so touches
+    // anywhere else go on to the controls and the game. It follows the switch: on and off from the menu, live.
+    void showCapture() {
+        if (!shown) return;
+        File folder = SettingsMenu.gameFolder(this);
+        boolean want = folder != null && Ini.fileOn(folder, CaptureButton.SWITCH);
+        if (want == (capture != null)) return;
+        if (!want) {
+            try {
+                getWindowManager().removeViewImmediate(capture);
+            } catch (RuntimeException ignored) {
+            }
+            capture = null;
+            return;
+        }
+        CaptureButton b = new CaptureButton(this, new CaptureButton.Host() {
+            @Override public File folder() { return SettingsMenu.gameFolder(GameActivity.this); }
+            @Override public void moved(int x, int y) { placeCapture(x, y); }
+            @Override public void tick() { GameActivity.this.tick(); }
+        });
+        WindowManager.LayoutParams lp = new WindowManager.LayoutParams(b.size(), b.size(),
+                WindowManager.LayoutParams.TYPE_APPLICATION_PANEL,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+                        | overlayAcceleration(),
+                PixelFormat.TRANSLUCENT);
+        lp.token = getWindow().getDecorView().getWindowToken();
+        lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
+        lp.gravity = Gravity.TOP | Gravity.LEFT;
+        lp.setTitle("capture");
+        try {
+            getWindowManager().addView(b, lp);
+            capture = b;
+            captureLp = lp;
+            placeCapture(b.x, b.y);
+        } catch (RuntimeException e) {
+            System.err.println("[controles] couldn't add the capture button: " + e);
+        }
+    }
+
+    // Kept on the screen, even if it was left near an edge on a bigger screen or in the other orientation.
+    private void placeCapture(int x, int y) {
+        if (capture == null) return;
+        View decor = getWindow().getDecorView();
+        int size = capture.size();
+        captureLp.x = capture.x = Math.max(0, Math.min(x, decor.getWidth() - size));
+        captureLp.y = capture.y = Math.max(0, Math.min(y, decor.getHeight() - size));
+        try {
+            getWindowManager().updateViewLayout(capture, captureLp);
+        } catch (RuntimeException ignored) {
+        }
     }
 
     @Override
