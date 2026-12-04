@@ -53,6 +53,11 @@
 
 namespace nvn {
 
+// A texture's size in its Vulkan image (Texture::scale: sombras_2x, Settings → Graphics → Shadow quality)
+inline uint32_t scaled(int v, float s) {
+    return std::max<uint32_t>(1, static_cast<uint32_t>(std::lround(static_cast<double>(std::max(v, 1)) * s)));
+}
+
 namespace {
 
 using nvnshader::Resource;
@@ -2576,7 +2581,7 @@ private:
     QueueState st_;
     bool in_render_pass_ = false;
     VkExtent2D rp_extent_{};
-    uint32_t rp_scale_ = 1;       // sombras_2x: escala de las imágenes de los adjuntos del pase (viewport y scissor del juego, por ella)
+    float rp_scale_ = 1.0f;       // sombras_2x, shadow quality: escala de las imágenes de los adjuntos del pase (viewport y scissor del juego, por ella)
     VkRenderPass rp_ = VK_NULL_HANDLE;  // el de LOAD/STORE (compatible con el empezado): pipelines y framebuffers
     uint32_t rp_color_count_ = 0;
     VkSampleCountFlagBits rp_samples_ = VK_SAMPLE_COUNT_1_BIT;
@@ -2953,8 +2958,8 @@ private:
         auto fits = [&](const Texture* t, const TextureViewDesc& view) {
             if (!t) return true;
             const uint32_t level = (view.flags & kViewLevels) ? view.base_level : 0;
-            return std::max<uint32_t>((t->desc.width * t->scale) >> level, 1) == rp_extent_.width &&
-                   std::max<uint32_t>((t->desc.height * t->scale) >> level, 1) == rp_extent_.height &&
+            return std::max<uint32_t>(scaled(t->desc.width, t->scale) >> level, 1) == rp_extent_.width &&
+                   std::max<uint32_t>(scaled(t->desc.height, t->scale) >> level, 1) == rp_extent_.height &&
                    attachment_layers(*t, view) == fb_layers_;
         };
         for (int k = 0; k < cur_pass_rt_.count && k < 8; k++)
@@ -6665,7 +6670,7 @@ bool Executor::ensure_image(Texture& t, VkCommandBuffer cmd) {
     // dinámico, borrados diferidos) y los volcados. Bordes de sombra el doble de finos; ~6 MB más de GPU y pases de
     // profundidad 4x más grandes (quads y mallas de personajes: poca cosa). Sin copias de textura entre estos mapas en
     // las trazas (copy_texture no escala). Una imagen creada con el interruptor en otro estado sigue con su escala.
-    t.scale = 1;
+    t.scale = 1.0f;
     // Probe for the shadow and resolution settings (Settings → Graphics): each new shape of depth image and of render
     // target the game makes, once, in log.txt ("[probe]"). Which ones are the shadow maps and the 3D scene's targets is
     // what those settings will scale.
@@ -6683,9 +6688,22 @@ bool Executor::ensure_image(Texture& t, VkCommandBuffer cmd) {
     }
     if (format == VK_FORMAT_D16_UNORM && target == kTarget2D && t.desc.levels <= 1 && t.desc.samples <= 1 &&
         t.desc.width == t.desc.height && (t.desc.width == 512 || t.desc.width == 256) && NVN_FLAG("sombras_2x"))
-        t.scale = 2;
-    ii.extent = {static_cast<uint32_t>(std::max(t.desc.width, 1)) * t.scale,
-                 static_cast<uint32_t>(std::max(t.desc.height, 1)) * t.scale,
+        t.scale = 2.0f;
+    // MH Stories 2's shadow atlas: one D32 depth image, the cascades one above the other (2048x6144 in the field,
+    // 1024x3072 in battle; the [probe] lines of log.txt). Settings → Graphics → Shadow quality, read as the atlas is made
+    // (the field's at start-up, so from the next start): sombras_baja at half its size, sombras_media at 3/4. The game
+    // samples it with normalized coordinates, so only the framebuffer, the viewport and the scissor follow (as sombras_2x).
+    t.shadow_atlas = format == VK_FORMAT_D32_SFLOAT && target == kTarget2D && t.desc.levels <= 1 && t.desc.samples <= 1 &&
+                     t.desc.width >= 512 && t.desc.height == 3 * t.desc.width;
+    if (t.shadow_atlas && t.scale == 1.0f) {
+        if (NVN_FLAG("sombras_baja")) t.scale = 0.5f;
+        else if (NVN_FLAG("sombras_media")) t.scale = 0.75f;
+        if (t.scale != 1.0f)
+            NVN_LOG("shadow atlas %dx%d at %ux%u (Settings → Graphics → Shadow quality)\n", t.desc.width, t.desc.height,
+                    scaled(t.desc.width, t.scale), scaled(t.desc.height, t.scale));
+    }
+    ii.extent = {scaled(t.desc.width, t.scale),
+                 scaled(t.desc.height, t.scale),
                  target == kTarget3D ? static_cast<uint32_t>(std::max(t.desc.depth, 1)) : 1};
     t.layers = target == kTarget1DArray || target == kTarget2DArray || target == kTarget2DMultisampleArray || cube
                    ? std::max(t.desc.depth, cube ? 6 : 1)
@@ -7450,7 +7468,11 @@ VkSampler Executor::sampler(Sampler* s, const Texture* t) {
     // otro VkSampler (vk_af, que en los que no son de comparación no se usaba). Cuesta GPU en los pases con muchas texturas
     // (el de la escena a 960x540); la nitidez del suelo en ángulo baja a la de la consola.
     const bool game_af = d.compare_mode == 0 && NVN_FLAG("af_del_juego");
-    VkSampler& out = force_nearest ? s->vk_nearest : legacy_af || game_af ? s->vk_af : s->vk;
+    // Shadows off (<datos>/sin_sombras, live; Settings → Graphics → Shadows): the comparison always passes, so every read of
+    // a shadow map is "lit", drawn or not (the shadow atlas's draws are skipped in draw()). A VkSampler of its own, to come
+    // back at once.
+    const bool lit = d.compare_mode != 0 && NVN_FLAG("sin_sombras");
+    VkSampler& out = force_nearest ? s->vk_nearest : lit ? s->vk_lit : legacy_af || game_af ? s->vk_af : s->vk;
     if (out) return out;
     // Las trazas de Xenoblade DE solo traen REPEAT, MIRRORED_REPEAT, CLAMP_TO_BORDER y CLAMP_TO_EDGE (work/analisis_lote5/
     // auditoria_formatos_runtime); lo demás queda preparado por si otra zona lo pide:
@@ -7502,7 +7524,7 @@ VkSampler Executor::sampler(Sampler* s, const Texture* t) {
         si.maxAnisotropy = 1.0f;
     }
     si.compareEnable = d.compare_mode != 0;
-    si.compareOp = vk_compare_op(d.compare_func);
+    si.compareOp = lit ? VK_COMPARE_OP_ALWAYS : vk_compare_op(d.compare_func);
     si.minLod = d.min_filter >= 2 ? std::max(d.lod_min, 0.0f) : 0.0f;
     si.maxLod = d.min_filter >= 2 ? std::min(d.lod_max, 16.0f) : 0.25f;
     si.borderColor = d.border[3] > 0.5f ? (d.border[0] > 0.5f ? VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE
@@ -7722,7 +7744,7 @@ bool Executor::ensure_discard_pass(bool after_vertex_reads) {
     rp_ = discard_rp_;
     rp_feedback_ = false;
     rp_extent_ = {kExtent, kExtent};
-    rp_scale_ = 1;
+    rp_scale_ = 1.0f;
     rp_area_ = bi.renderArea;
     rp_area_full_ = true;
     rp_color_count_ = 0;
@@ -7883,8 +7905,8 @@ bool Executor::merge_targets(cmd::SetRenderTargets* u) {
     bool any = false, mixed = false;
     auto size_of = [](const Texture* t, const TextureViewDesc& v, uint32_t* w, uint32_t* h) {
         const uint32_t level = (v.flags & kViewLevels) ? v.base_level : 0;
-        *w = std::max<uint32_t>((t->desc.width * t->scale) >> level, 1);
-        *h = std::max<uint32_t>((t->desc.height * t->scale) >> level, 1);
+        *w = std::max<uint32_t>(scaled(t->desc.width, t->scale) >> level, 1);
+        *h = std::max<uint32_t>(scaled(t->desc.height, t->scale) >> level, 1);
     };
     auto note = [&](const Texture* t, const TextureViewDesc& v) {
         if (!t) return;
@@ -7984,7 +8006,7 @@ bool Executor::ensure_render_pass(bool full_area) {
     int slots[9] = {};
     int slot = 0;
     uint32_t width = UINT32_MAX, height = UINT32_MAX;
-    uint32_t scale = 1;  // sombras_2x: la de las imágenes de los adjuntos (todas iguales, o 1)
+    float scale = 0.0f;  // sombras_2x / shadow quality: la de las imágenes de los adjuntos (todas iguales; 0: ninguno aún)
     VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT;
     uint32_t fb_layers = UINT32_MAX;  // las del adjunto que menos tiene (attachment_layers)
     bool input_usage = true;  // realimentación: todas las imágenes de los adjuntos de color llevan INPUT_ATTACHMENT
@@ -8042,9 +8064,9 @@ bool Executor::ensure_render_pass(bool full_area) {
         views.push_back(iv);
         fb_layers = std::min(fb_layers, std::min(attached_layers, kLayerChunk));
         uint32_t level = (v.flags & kViewLevels) ? v.base_level : 0;
-        width = std::min<uint32_t>(width, std::max((t->desc.width * t->scale) >> level, 1));
-        height = std::min<uint32_t>(height, std::max((t->desc.height * t->scale) >> level, 1));
-        scale = std::max<uint32_t>(scale, t->scale);
+        width = std::min<uint32_t>(width, std::max<uint32_t>(scaled(t->desc.width, t->scale) >> level, 1));
+        height = std::min<uint32_t>(height, std::max<uint32_t>(scaled(t->desc.height, t->scale) >> level, 1));
+        if (scale == 0.0f || t->scale != 1.0f) scale = t->scale;
         samples = static_cast<VkSampleCountFlagBits>(std::max(t->desc.samples, 1));
         return t->vk_format;
     };
@@ -8148,8 +8170,8 @@ bool Executor::ensure_render_pass(bool full_area) {
         const TextureViewDesc& v = *target_views[i];
         const int level = (v.flags & kViewLevels) ? v.base_level : 0;
         bool usable = memcmp(&it->view, &v, sizeof v) == 0 &&
-                      static_cast<uint32_t>(std::max((t->desc.width * t->scale) >> level, 1)) == width &&
-                      static_cast<uint32_t>(std::max((t->desc.height * t->scale) >> level, 1)) == height;
+                      std::max<uint32_t>(scaled(t->desc.width, t->scale) >> level, 1) == width &&
+                      std::max<uint32_t>(scaled(t->desc.height, t->scale) >> level, 1) == height;
         for (uint32_t j = 0; j < n; j++) usable = usable && (j == i || targets[j] != t);  // dos veces en el pase: aparte
         if (!usable) {
             flush_clears(t);
@@ -8186,8 +8208,11 @@ bool Executor::ensure_render_pass(bool full_area) {
     VkRect2D area = full;
     if (scan && opt_.area && !full_area && !load_clear && !scan->cleared && scan->drawn) {
         // La mirada adelante va en píxeles del juego: a los de la imagen (sombras_2x).
-        const int64_t x0 = std::clamp<int64_t>(scan->x0 * scale, 0, width), x1 = std::clamp<int64_t>(scan->x1 * scale, 0, width);
-        const int64_t y0 = std::clamp<int64_t>(scan->y0 * scale, 0, height), y1 = std::clamp<int64_t>(scan->y1 * scale, 0, height);
+        const float f = scale > 0.0f ? scale : 1.0f;
+        const int64_t x0 = std::clamp<int64_t>(static_cast<int64_t>(std::floor(scan->x0 * f)), 0, width);
+        const int64_t x1 = std::clamp<int64_t>(static_cast<int64_t>(std::ceil(scan->x1 * f)), 0, width);
+        const int64_t y0 = std::clamp<int64_t>(static_cast<int64_t>(std::floor(scan->y0 * f)), 0, height);
+        const int64_t y1 = std::clamp<int64_t>(static_cast<int64_t>(std::ceil(scan->y1 * f)), 0, height);
         if (x1 > x0 && y1 > y0)
             area = {{static_cast<int32_t>(x0), static_cast<int32_t>(y0)}, {static_cast<uint32_t>(x1 - x0), static_cast<uint32_t>(y1 - y0)}};
     }
@@ -8249,7 +8274,7 @@ bool Executor::ensure_render_pass(bool full_area) {
     rp_feedback_ = feedback;
     prof_feedback_passes_ += feedback;
     rp_extent_ = {width, height};
-    rp_scale_ = scale;
+    rp_scale_ = scale > 0.0f ? scale : 1.0f;
     rp_area_ = area;
     rp_area_full_ = area.offset.x == 0 && area.offset.y == 0 && area.extent.width == width && area.extent.height == height;
     if (!rp_area_full_) prof_area_cut_++;
@@ -9581,8 +9606,8 @@ VkExtent2D Executor::target_extent() const {
     auto add = [&](const Texture* t, const TextureViewDesc& v) {
         if (!t || !t->image) return;
         uint32_t level = (v.flags & kViewLevels) ? v.base_level : 0;
-        width = std::min<uint32_t>(width, std::max((t->desc.width * t->scale) >> level, 1));
-        height = std::min<uint32_t>(height, std::max((t->desc.height * t->scale) >> level, 1));
+        width = std::min<uint32_t>(width, std::max<uint32_t>(scaled(t->desc.width, t->scale) >> level, 1));
+        height = std::min<uint32_t>(height, std::max<uint32_t>(scaled(t->desc.height, t->scale) >> level, 1));
     };
     for (int k = 0; k < st_.rt.count; k++) add(st_.rt.colors[k], st_.rt.color_views[k]);
     add(st_.rt.depth, st_.rt.depth_view);
@@ -9609,13 +9634,13 @@ bool Executor::defer_clear(Texture* t, const TextureViewDesc& v, VkImageAspectFl
     const uint32_t layer = (v.flags & kViewLayers) ? v.base_layer : 0;
     if (level >= static_cast<uint32_t>(std::max(t->desc.levels, 1)) || layer >= t->layers) return false;
     const VkExtent2D fb = target_extent();
-    if (static_cast<uint32_t>(std::max((t->desc.width * t->scale) >> level, 1)) != fb.width ||
-        static_cast<uint32_t>(std::max((t->desc.height * t->scale) >> level, 1)) != fb.height)
+    if (std::max<uint32_t>(scaled(t->desc.width, t->scale) >> level, 1) != fb.width ||
+        std::max<uint32_t>(scaled(t->desc.height, t->scale) >> level, 1) != fb.height)
         return false;
     // El scissor del juego va en píxeles de su textura (sombras_2x: la imagen es t->scale veces mayor).
     if (st_.scissor_set && (st_.scissor.offset.x > 0 || st_.scissor.offset.y > 0 ||
-                            (int64_t{st_.scissor.offset.x} + st_.scissor.extent.width) * t->scale < fb.width ||
-                            (int64_t{st_.scissor.offset.y} + st_.scissor.extent.height) * t->scale < fb.height))
+                            std::llround((int64_t{st_.scissor.offset.x} + st_.scissor.extent.width) * double{t->scale}) < fb.width ||
+                            std::llround((int64_t{st_.scissor.offset.y} + st_.scissor.extent.height) * double{t->scale}) < fb.height))
         return false;
     for (PendingClear& p : pending_clears_) {
         if (p.texture != t) continue;
@@ -12268,6 +12293,16 @@ void Executor::draw(const cmd::Draw& in) {
         if (frame_ == trace_frame_) prof_disabled_draws_++;
         return;
     }
+    // Shadows off (<datos>/sin_sombras, live): nothing is drawn into the shadow atlas (its samplers read "lit", sampler()).
+    if (st_.rt.count == 0 && st_.rt.depth && st_.rt.depth->shadow_atlas && NVN_FLAG("sin_sombras")) {
+        static bool logged = false;
+        if (!logged) {
+            logged = true;
+            NVN_LOG("shadows off (<datos>/sin_sombras): skipping the shadow atlas's draws (%dx%d)\n",
+                    st_.rt.depth->desc.width, st_.rt.depth->desc.height);
+        }
+        return;
+    }
     // MH Stories 2 (<datos>/sin_prepase, en vivo; prueba de rendimiento): el pre-pase de profundidad de la escena (un pase
     // solo de profundidad, sin color, de más de 900x500: las sombras son 1024x3072) no se dibuja, y el pase de color, que
     // dibuja con EQUAL contra él, pasa a LEQUAL (como profundidad_lequal). En el pueblo eran ~480 draws (7,5 ms de GPU y
@@ -13741,17 +13776,20 @@ void Executor::draw(const cmd::Draw& in) {
     // Persiste en el command buffer (todos los pipelines declaran los mismos estados dinámicos): solo lo que cambia.
     DynamicState ds{};
     ds.viewport = st_.viewport;
-    if (rp_scale_ > 1) {  // sombras_2x: viewport y scissor del juego en píxeles de su textura; la imagen es mayor
-        const float s = static_cast<float>(rp_scale_);
+    if (rp_scale_ != 1.0f) {  // sombras_2x / shadow quality: viewport y scissor del juego en píxeles de su textura
+        const float s = rp_scale_;
         ds.viewport.x *= s, ds.viewport.y *= s, ds.viewport.width *= s, ds.viewport.height *= s;
     }
     ds.viewport.y += ds.viewport.height;
     ds.viewport.height = -ds.viewport.height;
     ds.scissor = st_.scissor_set ? st_.scissor : VkRect2D{{0, 0}, rp_extent_};
-    if (rp_scale_ > 1 && st_.scissor_set) {
-        const int32_t s = static_cast<int32_t>(rp_scale_);
-        ds.scissor = {{ds.scissor.offset.x * s, ds.scissor.offset.y * s},
-                      {ds.scissor.extent.width * rp_scale_, ds.scissor.extent.height * rp_scale_}};
+    if (rp_scale_ != 1.0f && st_.scissor_set) {
+        const float s = rp_scale_;
+        const int32_t x0 = static_cast<int32_t>(std::floor(ds.scissor.offset.x * s));
+        const int32_t y0 = static_cast<int32_t>(std::floor(ds.scissor.offset.y * s));
+        const int32_t x1 = static_cast<int32_t>(std::ceil((ds.scissor.offset.x + static_cast<float>(ds.scissor.extent.width)) * s));
+        const int32_t y1 = static_cast<int32_t>(std::ceil((ds.scissor.offset.y + static_cast<float>(ds.scissor.extent.height)) * s));
+        ds.scissor = {{x0, y0}, {static_cast<uint32_t>(std::max(x1 - x0, 0)), static_cast<uint32_t>(std::max(y1 - y0, 0))}};
     }
     if (!rp_area_full_) ds.scissor = intersect(ds.scissor, rp_area_);  // nada fuera del renderArea, pase lo que pase
     memcpy(ds.blend, st_.blend_color, sizeof ds.blend);
@@ -16118,7 +16156,7 @@ bool Executor::blit(Texture& presented, const VkRect2D& crop, VkImage dst, VkFor
 // del volcado era el byte bajo del texel impar y la mitad de abajo, basura del staging) y solo la capa 0: el mapa de
 // sombras de MH Rise (512x512x32 D16, las 4 cascadas en las capas) no se podía leer. layer < 0: las primeras 4 capas.
 void Executor::dump_depth(Texture& t, const std::string& name, int layer) {
-    const uint32_t w = t.desc.width * t.scale, h = t.desc.height * t.scale;  // sombras_2x: la imagen entera
+    const uint32_t w = scaled(t.desc.width, t.scale), h = scaled(t.desc.height, t.scale);  // sombras_2x: la imagen entera
     const bool d16 = t.vk_format == VK_FORMAT_D16_UNORM || t.vk_format == VK_FORMAT_D16_UNORM_S8_UINT;
     const bool f32 = t.vk_format == VK_FORMAT_D32_SFLOAT || t.vk_format == VK_FORMAT_D32_SFLOAT_S8_UINT;
     const uint32_t texel = d16 ? 2 : 4;  // lo que deja vkCmdCopyImageToBuffer del aspecto de profundidad

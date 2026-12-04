@@ -102,7 +102,10 @@ struct Texture {
     // sombras_2x (ejecutor): la imagen de Vulkan es scale veces más grande que la textura del juego (los mapas de sombra
     // D16 de 512² y 256² de Xenoblade DE: cascadas, mapas estáticos y los alias con que se muestrean). Quien muestrea no lo
     // nota (coordenadas normalizadas); framebuffer, viewport, scissor y volcados van en píxeles de la imagen.
-    uint8_t scale = 1;
+    // Settings → Graphics → Shadow quality: MH Stories 2's shadow atlas (D32, height three times the width: the cascades
+    // one above the other) at 1/2 or 3/4 of its size. Same mechanism, any factor (scaled() in executor.cpp).
+    float scale = 1.0f;
+    bool shadow_atlas = false;  // that atlas (the shadow passes draw into it; Settings → Graphics → Shadows)
     bool vk_failed = false;    // no se pudo crear en Vulkan (formato sin soporte…): no reintentar
     bool mutable_format = true;  // imagen con MUTABLE_FORMAT: admite vistas con otro formato (ejecutor)
     uint64_t retry_frame = 0;  // sin memoria al crearla: no se reintenta antes de este frame
@@ -209,6 +212,8 @@ struct Sampler {
     // El mismo con filtros NEAREST, para texturas de color de un formato que el Adreno no filtra en lineal (RGBA32F, RG32F,
     // R32F…: sin VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT). Ver Executor::sampler. Se retira con vk.
     VkSampler vk_nearest = VK_NULL_HANDLE;
+    // Comparison always passes (<datos>/sin_sombras: every shadow lookup reads "lit"). Se retira con vk.
+    VkSampler vk_lit = VK_NULL_HANDLE;
     uint64_t debug_id = 0;  // GetDebugID: único en toda la ejecución (cambia al reinicializarlo)
 };
 

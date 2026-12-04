@@ -218,11 +218,6 @@ final class SettingsMenu {
                 });
 
         header(tr("Screen", "屏幕"));
-        flag(tr("TV mode", "电视模式"),
-                tr("The game thinks the console is on its dock: its TV picture (1080p output instead of 720p) and your "
-                        + "controls as player 1's Pro Controller. Sharper, and much more work for the GPU: for strong phones. "
-                        + "Takes effect on the next start.", "让游戏以为主机插在底座上：电视画面（1080p 输出而非 720p），操作作为玩家一的 Pro 手柄。更清晰，但 GPU 负载高得多，适合高性能手机。下次启动生效。"),
-                TV_MODE, false);
         appToggle(tr("Expand into the cutout", "使用摄像头挖孔区域"),
                 tr("Use the strip beside the camera cutout too. Off: Android keeps the picture clear of it. Takes effect on "
                         + "the next start.", "允许游戏延伸到摄像头挖孔旁的区域。关闭时 Android 会避开该区域。下次启动生效。"),
@@ -289,6 +284,29 @@ final class SettingsMenu {
     }
 
     private void buildGraphics() {
+        header(tr("Resolution", "分辨率"));
+        note(tr("The game's 3D resolution. In handheld mode it draws the scene at 900x540 inside a 720p picture, which is "
+                + "then scaled to your screen (FSR below). TV mode is the console on its dock: a 1080p picture with a sharper "
+                + "scene, and much more work for the GPU.", "游戏的 3D 分辨率。掌机模式下以 900×540 绘制场景，放在 720p 画面中，再缩放到屏幕（见下方 FSR）。电视模式即主机插在底座上：1080p 画面、更清晰的场景，GPU 负载高得多。"));
+        exclusive(tr("Base resolution", "基础分辨率"),
+                tr("Handheld: the console's own, 900x540 scene in a 720p picture. TV: the docked picture, 1080p, and your "
+                        + "controls as player 1's Pro Controller; for strong phones. Takes effect on the next start.",
+                        "掌机：主机原生，720p 画面中的 900×540 场景。电视：底座画面，1080p，操作作为玩家一的 Pro 手柄；适合高性能手机。下次启动生效。"),
+                new String[] {tr("Handheld (720p)", "掌机（720p）"), tr("TV (1080p)", "电视（1080p）")},
+                new String[] {null, TV_MODE});
+
+        header(tr("Shadows", "阴影"));
+        flag(tr("Shadows", "阴影"),
+                tr("Those of the characters, monsters and scenery. Off, the shadow map isn't drawn: less work for a weak "
+                        + "GPU. Applies at once.", "角色、怪物和场景的阴影。关闭后不绘制阴影贴图，可减轻弱 GPU 的负担。立即生效。"),
+                "sin_sombras", true);
+        exclusive(tr("Shadow quality", "阴影质量"),
+                tr("The size of the shadow map (2048x6144 in the field, 1024x3072 in battle), as a share of the game's own. "
+                        + "Lower: softer shadow edges and less GPU work in the shadow passes. Takes effect on the next start.",
+                        "阴影贴图的尺寸（野外 2048×6144，战斗 1024×3072），相对于游戏原始尺寸。降低后阴影边缘更柔和，阴影绘制的 GPU 负载更低。下次启动生效。"),
+                new String[] {tr("Default (100 %)", "默认（100%）"), tr("Medium (75 %)", "中（75%）"), tr("Low (50 %)", "低（50%）")},
+                new String[] {null, "sombras_media", "sombras_baja"});
+
         header(tr("Picture", "图像"));
         final String[] caps = {null, "fps_20", "fps_25", "fps_40", "fps_45", "60fps"};
         choice(tr("FPS limit", "帧率上限"),
@@ -1258,7 +1276,7 @@ final class SettingsMenu {
     private static final String[] SWITCHES = {
         "60fps", "fps_20", "fps_25", "fps_40", "fps_45", "sin_fsr", "af_4x", "sin_af", "no_hud_frametime", "no_hud_cpu",
         "no_hud_gpu", "no_hud_ram", "no_hud_heat", "no_hud_shaders", "lsfg", "lsfg_flujo_50", "lsfg_flujo_100", "lsfg_media",
-        "lsfg_sin_guarda", "sin_precalentado", "sin_pipelines_async", "sin_afinidad", "video_hw", "registro", "botones_xbox",
+        "lsfg_sin_guarda", "sin_sombras", "sombras_media", "sombras_baja", "sin_precalentado", "sin_pipelines_async", "sin_afinidad", "video_hw", "registro", "botones_xbox",
         "botones_retro", "sin_fps", TV_MODE, SYSTEM_BARS,
     };
 

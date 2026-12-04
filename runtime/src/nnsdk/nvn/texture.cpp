@@ -1217,6 +1217,7 @@ nvn::Boolean nvnSamplerInitialize(void* sampler, const SamplerDesc* b) {
     if (s->vk) nvn::retire_sampler(s->vk);
     if (s->vk_af) nvn::retire_sampler(s->vk_af);
     if (s->vk_nearest) nvn::retire_sampler(s->vk_nearest);
+    if (s->vk_lit) nvn::retire_sampler(s->vk_lit);
     *s = nvn::Sampler{};
     s->desc = *b;
     static std::atomic<uint64_t> next_id{1};
@@ -1230,7 +1231,8 @@ void nvnSamplerFinalize(void* sampler) {
         if (s->vk) nvn::retire_sampler(s->vk);
         if (s->vk_af) nvn::retire_sampler(s->vk_af);
         if (s->vk_nearest) nvn::retire_sampler(s->vk_nearest);
-        s->vk = s->vk_af = s->vk_nearest = VK_NULL_HANDLE;
+        if (s->vk_lit) nvn::retire_sampler(s->vk_lit);
+        s->vk = s->vk_af = s->vk_nearest = s->vk_lit = VK_NULL_HANDLE;
     }
 }
 
