@@ -7277,9 +7277,12 @@ bool Executor::astc_level(Texture& t, const LevelLayout& lv, const uint8_t* bloc
                 LoadTimer timer(*this, kLdDeswizzle, size_t{w} * h * 4);
                 texels.resize(size_t{w} * h * 4);
                 const size_t pitch = size_t{w} * 4;
-                const std::function<void(size_t, size_t)> fn = [&](size_t r0, size_t r1) {
+                // (the pointer, not the name: `texels` is thread_local, and in the row pool's threads that name is
+                // each thread's own empty vector, a null pointer: the crash in bcn::decode on the Deswizzle threads)
+                uint8_t* const texel_base = texels.data();
+                const std::function<void(size_t, size_t)> fn = [&, texel_base](size_t r0, size_t r1) {
                     for (size_t by = r0; by < r1; by++) {
-                        uint8_t* rows = texels.data() + by * 4 * pitch;
+                        uint8_t* rows = texel_base + by * 4 * pitch;
                         bcn::decode(kind, slice + by * block_row, lv.width_blocks, 1, rows, pitch, w, 4);
                         for (uint32_t bx = 0; bx < lv.width_blocks; bx++) {
                             uint32_t sum[4] = {};
