@@ -7930,10 +7930,12 @@ void Executor::hud_place(const cmd::Draw& in, int kind, int extra, VkViewport& v
     float x0 = 0, x1 = 0;
     bool known = hud_span(in, m, x0, x1);
     if (!known && m) x0 = x1 = m[12], known = true;
-    // A screen-wide element (a menu's backdrop, a fade): stretched across, and while one is up (this frame or the
-    // last) the screen is a menu, whose parts stay together as a centred 16:9 block instead of going to the edges
+    // A screen-wide element (a menu's backdrop, a fade) is stretched across. While a big panel is up (half the
+    // layout's width or more, this frame or the last: a menu's backdrop, the update notes' parchment on a black
+    // screen, a dialogue box) the screen is a menu, whose parts stay together as a centred 16:9 block instead of
+    // going to the edges (its text would otherwise stay at the left, out of its panel)
     const bool wide = known && x1 - x0 >= 1280.0f * 0.95f;
-    if (wide) hud_menu_frame_ = frame_;
+    if (known && x1 - x0 >= 1280.0f * 0.5f) hud_menu_frame_ = frame_;
     const bool menu = hud_menu_frame_ + 1 >= frame_;
     if (NVN_FLAG("hud_stretch") || wide) {
         scale = full;
