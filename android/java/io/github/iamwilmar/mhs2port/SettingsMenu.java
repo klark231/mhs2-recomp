@@ -351,10 +351,15 @@ final class SettingsMenu {
 
     private void buildGraphics() {
         header(tr("Shadows", "阴影"));
-        flag(tr("Dynamic shadows", "动态阴影"),
-                tr("The shadows cast by characters, monsters and scenery. Off, the shadow map isn't drawn: less work for a "
-                        + "weak GPU. Applies at once.", "角色、怪物和场景投下的阴影。关闭后不绘制阴影贴图，可减轻弱 GPU 的负担。立即生效。"),
+        flag(tr("Shadows", "阴影"),
+                tr("All of them: characters, monsters and scenery. Off, the shadow map isn't drawn: less work for a weak "
+                        + "GPU. Applies at once.", "全部阴影：角色、怪物和场景。关闭后不绘制阴影贴图，可减轻弱 GPU 的负担。立即生效。"),
                 "sin_sombras", true);
+        flag(tr("Dynamic shadows", "动态阴影"),
+                tr("The moving ones: the player, monsters, Monsties and people. Off, only the scenery casts shadows, and "
+                        + "the shadow passes skip every animated model (about 4 in 10 of their draws in the field). Applies at "
+                        + "once.", "会动的阴影：玩家、怪物、随行兽和人物。关闭后只有场景投射阴影，阴影绘制会跳过所有带动画的模型（野外约四成的阴影绘制）。立即生效。"),
+                "sin_sombras_dinamicas", true);
         exclusive(tr("Shadow quality", "阴影质量"),
                 tr("The size of the shadow map (2048x6144 in the field, 1024x3072 in battle), as a share of the game's own. "
                         + "Lower: softer shadow edges and less GPU work in the shadow passes. Takes effect on the next start.",
@@ -1701,7 +1706,7 @@ final class SettingsMenu {
     private static final String[] SWITCHES = {
         "60fps", "fps_20", "fps_25", "fps_40", "fps_45", "sin_fsr", "af_4x", "sin_af", "no_hud_frametime", "no_hud_cpu",
         "no_hud_gpu", "no_hud_ram", "no_hud_heat", "no_hud_shaders", "lsfg", "lsfg_flujo_50", "lsfg_flujo_100", "lsfg_media",
-        "lsfg_sin_guarda", "sin_sombras", "sombras_media", "sombras_baja", "texturas_media", "texturas_baja", "resolution_240", "resolution_360", "resolution_432", "resolution_480",
+        "lsfg_sin_guarda", "sin_sombras", "sin_sombras_dinamicas", "sombras_media", "sombras_baja", "texturas_media", "texturas_baja", "resolution_240", "resolution_360", "resolution_432", "resolution_480",
         "resolution_576", "resolution_648", "resolution_720", "dynres_standard", "dynres_wide", "sin_precalentado", "sin_pipelines_async", "pipeline_threads_1", "pipeline_threads_2",
         "pipeline_threads_3", "pipeline_threads_6", "async_present", "gpu_unswizzle", "no_shader_record", "no_shader_warmup",
         "migas", "capture_button", "short_subgroups", "no_robust", "perf_stats", "sin_prepase", "no_bcat", "mali_subgroups", "robusto", "aspect_4_3", "aspect_21_9", "aspect_16_10", "aspect_stretch", "hud_stretch", "hud_spread", "no_bc_astc", "bc_on_cpu", "sync_astc", "astc_cache_in_data_folder", "barreras_justas", "barrier_bits", "sin_aplazar_graficos", "no_adpf", "low_memory", "memory_saver", "sin_bindless_arrays",

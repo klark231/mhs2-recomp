@@ -13406,6 +13406,29 @@ void Executor::draw(const cmd::Draw& in) {
         }
         return;
     }
+    // Dynamic shadows off (<datos>/sin_sombras_dinamicas, live; Settings → Graphics → Shadows, like the MH Rise port's):
+    // the shadow atlas keeps the scenery's casters and loses the ones with bones (player, monsters, people). MT
+    // Framework stores a skinned mesh with its position packed as RGBA16 SNORM (the fourth value, or an RGBA8 UINT
+    // attribute beside it, is the joint), and a static one as RGB32F floats, mostly drawn instanced with a 3x4 matrix per
+    // instance (stream 3). From a frame trace in the field: 937 atlas draws, 377 of them skinned.
+    if (st_.rt.count == 0 && st_.rt.depth && st_.rt.depth->shadow_atlas && NVN_FLAG("sin_sombras_dinamicas")) {
+        const ProgramStage* vsp = st_.stages[static_cast<int>(Stage::Vertex)];
+        bool skinned = false;
+        // (the attributes the vertex shader reads; all that are set, before its first translation)
+        const uint64_t reads = vsp && vsp->shader.input_generics ? vsp->shader.input_generics : ~uint64_t{0};
+        for (uint32_t k = 0; vsp && k < 16 && k < st_.attribs.size() && !skinned; k++)
+            if (reads >> k & 1)
+                skinned = (k == 0 && st_.attribs[k].format == 0x2b) || st_.attribs[k].format == 0x27;  // RGBA16SN / RGBA8UI
+        if (skinned) {
+            static bool logged = false;
+            if (!logged) {
+                logged = true;
+                NVN_LOG("dynamic shadows off (<datos>/sin_sombras_dinamicas): skipping skinned casters in the shadow atlas "
+                        "(vs %016llx)\n", static_cast<unsigned long long>(vsp->print));
+            }
+            return;
+        }
+    }
     // MH Stories 2 (<datos>/sin_prepase, en vivo; prueba de rendimiento): el pre-pase de profundidad de la escena (un pase
     // solo de profundidad, sin color, de más de 900x500: las sombras son 1024x3072) no se dibuja, y el pase de color, que
     // dibuja con EQUAL contra él, pasa a LEQUAL (como profundidad_lequal). En el pueblo eran ~480 draws (7,5 ms de GPU y
