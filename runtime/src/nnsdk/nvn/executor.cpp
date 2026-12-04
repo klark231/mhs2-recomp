@@ -16766,24 +16766,6 @@ bool Executor::blit(Texture& presented, const VkRect2D& crop, VkImage dst, VkFor
     return true;
 }
 
-// Display → Aspect ratio (live), like Eden's and the MH Rise port's: the picture in the largest rectangle of that shape
-// that fits the screen, centred, black around it. 16:9 is the game's own; Stretch to screen fills it. With a shape
-// other than 16:9 the game itself renders at it (loader/game_window.cpp, from the next start), unless HUD shape is
-// Stretched: then the 16:9 picture is stretched to it, HUD and all.
-void picture_rect(VkExtent2D screen, VkExtent2D* out, VkOffset2D* at) {
-    float aspect = 16.0f / 9.0f;
-    if (NVN_FLAG("aspect_4_3")) aspect = 4.0f / 3.0f;
-    else if (NVN_FLAG("aspect_16_10")) aspect = 16.0f / 10.0f;
-    else if (NVN_FLAG("aspect_21_9")) aspect = 21.0f / 9.0f;
-    else if (NVN_FLAG("aspect_stretch")) aspect = 0.0f;
-    *out = screen;
-    *at = {};
-    if (aspect <= 0.0f || !screen.width || !screen.height) return;
-    const float shape = static_cast<float>(screen.width) / static_cast<float>(screen.height);
-    if (shape > aspect + 0.01f) out->width = std::max(1u, static_cast<uint32_t>(std::lround(screen.height * aspect)));
-    else if (shape < aspect - 0.01f) out->height = std::max(1u, static_cast<uint32_t>(std::lround(screen.width / aspect)));
-    *at = {static_cast<int32_t>((screen.width - out->width) / 2), static_cast<int32_t>((screen.height - out->height) / 2)};
-}
 
 // DEPURACIÓN: copia una textura de color a RGBA8 en la CPU y la guarda como PPM en <datos>/volcados.
 // DEPURACIÓN: profundidad de nivel 0 a gris (D32F tal cual; D24: los 24 bits bajos; D16: 2 bytes por texel), y la misma
@@ -18855,6 +18837,25 @@ bool wait_replayed(uint64_t submit, uint64_t timeout_ns) { return g_submit_queue
 void wait_idle() {
     g_submit_queue.drain();
     g_executor.wait_idle();
+}
+
+// Display → Aspect ratio (live), like Eden's and the MH Rise port's: the picture in the largest rectangle of that shape
+// that fits the screen, centred, black around it. 16:9 is the game's own; Stretch to screen fills it. With a shape
+// other than 16:9 the game itself renders at it (loader/game_window.cpp, from the next start), unless HUD shape is
+// Stretched: then the 16:9 picture is stretched to it, HUD and all.
+void picture_rect(VkExtent2D screen, VkExtent2D* out, VkOffset2D* at) {
+    float aspect = 16.0f / 9.0f;
+    if (NVN_FLAG("aspect_4_3")) aspect = 4.0f / 3.0f;
+    else if (NVN_FLAG("aspect_16_10")) aspect = 16.0f / 10.0f;
+    else if (NVN_FLAG("aspect_21_9")) aspect = 21.0f / 9.0f;
+    else if (NVN_FLAG("aspect_stretch")) aspect = 0.0f;
+    *out = screen;
+    *at = {};
+    if (aspect <= 0.0f || !screen.width || !screen.height) return;
+    const float shape = static_cast<float>(screen.width) / static_cast<float>(screen.height);
+    if (shape > aspect + 0.01f) out->width = std::max(1u, static_cast<uint32_t>(std::lround(screen.height * aspect)));
+    else if (shape < aspect - 0.01f) out->height = std::max(1u, static_cast<uint32_t>(std::lround(screen.width / aspect)));
+    *at = {static_cast<int32_t>((screen.width - out->width) / 2), static_cast<int32_t>((screen.height - out->height) / 2)};
 }
 
 bool blit_to_swapchain(Texture& texture, const VkRect2D& crop, VkImage image, VkFormat format, VkExtent2D extent,
