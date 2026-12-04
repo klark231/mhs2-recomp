@@ -32,6 +32,7 @@
 #include "nnsdk/runtime.h"
 #include "nnsdk/nvn/flags.h"
 #include "nnsdk/nvn/nvn.h"
+#include "nnsdk/nvn/res_probe.h"
 
 namespace nvn {
 bool game_gpu_frame(uint64_t& serial, int64_t& ns);  // (commands.h)
@@ -164,6 +165,7 @@ void ask_remake(SceneResolution& s) {
 // From the presenting thread, once a frame. period_ns: the frame's time budget.
 void scene_resolution(int64_t period_ns) {
     SceneResolution& s = g_scene;
+    res_probe::census_tick();
     if (!check(s)) return;
     volatile float* t = table();
     const bool wide = NVN_FLAG("dynres_wide"), standard = !wide && NVN_FLAG("dynres_standard");
@@ -228,6 +230,7 @@ void scene_resolution(int64_t period_ns) {
     s.written = !games_own;
     s.last_w = w, s.last_h = h;
     ask_remake(s);
+    res_probe::census_after_change();
     static int changes = 0;
     if (changes++ < 60)
         NVN_LOG("scene resolution: factors %.4f x %.4f (handheld scene ~%dx%d, docked ~%dx%d)%s\n", w, h,

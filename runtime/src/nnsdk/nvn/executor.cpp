@@ -39,6 +39,7 @@
 #include <unordered_map>
 
 #include "nnsdk/nvn/commands.h"
+#include "nnsdk/nvn/res_probe.h"
 #include "nnsdk/os.h"
 #include "nnsdk/watch.h"
 #include "nnsdk/nvn/fsr.h"
@@ -2918,6 +2919,35 @@ private:
     };
     PassScan scan_;
     const PassScan& scan_pass(const cmd::SetRenderTargets& pass);
+    // Pass census (res_probe.h): every pass of one frame, after a change of MH Stories 2's scene resolution
+    uint64_t census_frame_ = ~0ull;
+    int census_lines_ = 0;
+    void census_pass(const cmd::SetRenderTargets& rt, uint32_t width, uint32_t height, const PassScan* scan) {
+        if (census_frame_ != frame_) {
+            census_frame_ = ~0ull;  // (that census, if any, is over)
+            if (!res_probe::census_wanted.exchange(false)) return;
+            census_frame_ = frame_, census_lines_ = 0;
+            NVN_LOG("[census %d] frame %llu: the passes of one frame of the game\n", ++res_probe::census_number,
+                    static_cast<unsigned long long>(frame_));
+        }
+        if (census_lines_++ >= 160) return;
+        const Texture* c0 = rt.count > 0 ? rt.colors[0] : nullptr;
+        const Texture* any = c0 ? c0 : rt.depth;
+        const FormatInfo* f0 = c0 ? format_info(c0->desc.format) : nullptr;
+        const FormatInfo* fz = rt.depth ? format_info(rt.depth->desc.format) : nullptr;
+        char drawn[80] = "?";
+        if (scan) {
+            if (scan->drawn)
+                snprintf(drawn, sizeof drawn, "%lld,%lld..%lld,%lld", static_cast<long long>(scan->x0), static_cast<long long>(scan->y0),
+                         static_cast<long long>(scan->x1), static_cast<long long>(scan->y1));
+            else
+                snprintf(drawn, sizeof drawn, "%s", scan->cleared ? "clear only" : "nothing");
+        }
+        NVN_LOG("[census %d] %ux%u %d color(s) %s%s%s (texture %dx%d) draws %s viewport %.0f,%.0f %.0fx%.0f\n",
+                res_probe::census_number.load(), width, height, rt.count, f0 ? f0->name : "-", fz ? " +z " : "",
+                fz ? fz->name : "", any ? static_cast<int>(any->desc.width) : 0, any ? static_cast<int>(any->desc.height) : 0,
+                drawn, st_.viewport.x, st_.viewport.y, st_.viewport.width, st_.viewport.height);
+    }
     // Pases unidos (<datos>/pases_unidos, en vivo; apagado por defecto). MH Rise cambia en mitad de la escena entre unos
     // targets y un subconjunto suyo (color + velocidad + profundidad y solo color + profundidad, las mismas texturas y
     // vistas): cada cambio cerraba el pase (guardar y volver a cargar ~4 MB a 960x540) y abría otro. Con esto el pase se
@@ -8259,6 +8289,7 @@ bool Executor::ensure_render_pass(bool full_area) {
                  c0 ? (format_info(c0->desc.format) ? format_info(c0->desc.format)->name : "?") : "-", rt.depth ? " +z" : "");
         crumb_begin('p', label);
     }
+    census_pass(rt, width, height, scan);
     note_gpu_work();
     vkCmdBeginRenderPass(cmd_, &bi, VK_SUBPASS_CONTENTS_INLINE);
     if (fallback && load_clear)

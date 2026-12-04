@@ -76,6 +76,27 @@ inline void scene_viewport(uintptr_t caller, int w, int h) {
     if (last.exchange(now) != now && logged.fetch_add(1) < 60) NVN_LOG("scene viewport now %dx%d\n", w, h);
 }
 
+// Pass census: every render pass of one frame of the game, after each change of the scene resolution (90 presented
+// frames later, so the targets are remade) and once at presented frame 900: the size of its attachments, the format of
+// the first color and the depth, the rectangle its draws can touch and the viewport when it begins. That says which
+// passes take the new size and which don't (the main 3D pass, the final picture). At most 160 lines per census.
+inline std::atomic<int> census_countdown{900};  // presented frames to go (scene_resolution counts down); <0: none
+inline std::atomic<bool> census_wanted{false};    // the next frame of the game is counted
+inline std::atomic<int> census_number{0};
+
+// From the presenting thread once a frame (scene_resolution)
+inline void census_tick() {
+    const int left = census_countdown.load(std::memory_order_relaxed);
+    if (left < 0) return;
+    if (left == 0) {
+        census_wanted.store(true);
+        census_countdown.store(-1);
+    } else {
+        census_countdown.store(left - 1, std::memory_order_relaxed);
+    }
+}
+inline void census_after_change() { census_countdown.store(90); }
+
 // Logs where in the game's code this came from, once per distinct chain (at most 8 per kind of call).
 [[gnu::noinline]] inline void hit(const char* what, int w, int h) {
     const uint8_t* base = nnsdk::host().main_base;
