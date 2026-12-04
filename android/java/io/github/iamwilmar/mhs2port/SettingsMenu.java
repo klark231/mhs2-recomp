@@ -351,9 +351,9 @@ final class SettingsMenu {
 
     private void buildGraphics() {
         header(tr("Shadows", "阴影"));
-        flag(tr("Shadows", "阴影"),
-                tr("Those of the characters, monsters and scenery. Off, the shadow map isn't drawn: less work for a weak "
-                        + "GPU. Applies at once.", "角色、怪物和场景的阴影。关闭后不绘制阴影贴图，可减轻弱 GPU 的负担。立即生效。"),
+        flag(tr("Dynamic shadows", "动态阴影"),
+                tr("The shadows cast by characters, monsters and scenery. Off, the shadow map isn't drawn: less work for a "
+                        + "weak GPU. Applies at once.", "角色、怪物和场景投下的阴影。关闭后不绘制阴影贴图，可减轻弱 GPU 的负担。立即生效。"),
                 "sin_sombras", true);
         exclusive(tr("Shadow quality", "阴影质量"),
                 tr("The size of the shadow map (2048x6144 in the field, 1024x3072 in battle), as a share of the game's own. "
@@ -393,8 +393,15 @@ final class SettingsMenu {
                         + "it everywhere.", "各向异性过滤让倾斜视角下的地面和墙面纹理保持清晰。16x 为默认；4x 略轻；关闭为主机原画面。对新加载的纹理生效，重启游戏后全部生效。"),
                 new String[] {"16x", "4x", tr("Off", "关")}, new String[] {null, "af_4x", "sin_af"});
         if (gpu == null) gpu = GpuInfo.read(folder);
+        header(tr("Textures", "纹理"));
+        exclusive(tr("Texture quality", "纹理质量"),
+                tr("How sharp the game's textures are up close. Medium and Low skip their largest one or two sizes (never "
+                        + "below 256 pixels): those aren't loaded, unpacked or sent to the GPU, so streaming in new areas costs "
+                        + "less CPU and the GPU reads less memory. Applies to textures as they load; restart for all of them.",
+                        "游戏纹理近看的清晰度。中和低会跳过最大的一到两级尺寸（不低于 256 像素）：这些不会被加载、解压或送到 GPU，进入新区域时 CPU 负担更低，GPU 读取的内存更少。对之后加载的纹理生效；重启后全部生效。"),
+                new String[] {tr("High", "高"), tr("Medium", "中"), tr("Low", "低")},
+                new String[] {null, "texturas_media", "texturas_baja"});
         if (gpu.noBc()) {
-            header(tr("Textures", "纹理"));
             note(tr("This GPU can't read the game's BC textures (Mali on MediaTek and Exynos, PowerVR…), so the port "
                     + "unpacks them as they load.", "此 GPU 无法读取游戏的 BC 纹理（联发科与 Exynos 的 Mali、PowerVR 等），移植版会在加载时将其解压。"));
             flag(tr("Textures as ASTC", "使用 ASTC 纹理"),
@@ -1694,7 +1701,7 @@ final class SettingsMenu {
     private static final String[] SWITCHES = {
         "60fps", "fps_20", "fps_25", "fps_40", "fps_45", "sin_fsr", "af_4x", "sin_af", "no_hud_frametime", "no_hud_cpu",
         "no_hud_gpu", "no_hud_ram", "no_hud_heat", "no_hud_shaders", "lsfg", "lsfg_flujo_50", "lsfg_flujo_100", "lsfg_media",
-        "lsfg_sin_guarda", "sin_sombras", "sombras_media", "sombras_baja", "resolution_240", "resolution_360", "resolution_432", "resolution_480",
+        "lsfg_sin_guarda", "sin_sombras", "sombras_media", "sombras_baja", "texturas_media", "texturas_baja", "resolution_240", "resolution_360", "resolution_432", "resolution_480",
         "resolution_576", "resolution_648", "resolution_720", "dynres_standard", "dynres_wide", "sin_precalentado", "sin_pipelines_async", "pipeline_threads_1", "pipeline_threads_2",
         "pipeline_threads_3", "pipeline_threads_6", "async_present", "gpu_unswizzle", "no_shader_record", "no_shader_warmup",
         "migas", "capture_button", "short_subgroups", "no_robust", "perf_stats", "sin_prepase", "no_bcat", "mali_subgroups", "robusto", "aspect_4_3", "aspect_21_9", "aspect_16_10", "aspect_stretch", "hud_stretch", "hud_spread", "no_bc_astc", "bc_on_cpu", "sync_astc", "astc_cache_in_data_folder", "barreras_justas", "barrier_bits", "sin_aplazar_graficos", "no_adpf", "low_memory", "memory_saver", "sin_bindless_arrays",

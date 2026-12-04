@@ -6974,6 +6974,22 @@ bool Executor::ensure_image(Texture& t, VkCommandBuffer cmd) {
 }
 
 // Sube los texels que el juego dejó en su memoria (disposición Tegra) a la imagen. Fuera de render pass.
+// Settings → Graphics → Texture quality (texturas_media: one level less, texturas_baja: two): the largest levels of a
+// game texture made of compressed blocks (the assets: no render target or copy destination is block-compressed) aren't
+// uploaded, unpacked or encoded at all, and it's sampled from the first level kept (Texture::min_level, as streaming
+// does). Never below 256 pixels on its long side, and never its last level. Less CPU time per texture as the game
+// streams them in (on a GPU without BC: the decode and the ASTC encode of the top level are three quarters of it),
+// less copied and less read by the GPU. Live, for each texture as it's next uploaded.
+static int texture_drop(const Texture& t, const TextureLayout& L) {
+    const int want = NVN_FLAG("texturas_baja") ? 2 : NVN_FLAG("texturas_media") ? 1 : 0;
+    if (!want || L.block_w < 4 || L.linear || t.gpu_written || t.desc.target == kTarget3D) return 0;
+    const int levels = std::min<int>(static_cast<int>(L.levels.size()), std::max(t.desc.levels, 1));
+    const int side = std::max(t.desc.width, t.desc.height);
+    int drop = 0;
+    while (drop < want && drop + 1 < levels && (side >> (drop + 1)) >= 256) drop++;
+    return drop;
+}
+
 void Executor::upload(Texture& t) {
     if (t.gpu_written || !t.storage || !t.image) return;
     LoadTimer timer(*this, kLdUpload, t.layout.total_size());
@@ -7103,10 +7119,19 @@ void Executor::upload(Texture& t) {
         return h;
     };
     int astc_missing = -1;  // el nivel más alto con bloques a cero
+    const int drop = texture_drop(t, L);
+    if (drop > 0) {
+        t.min_level = std::max(t.min_level, drop), t.min_level_v1 = std::max(t.min_level_v1, drop);
+        static int logged = 0;
+        if (nvn::first_times(logged, 3))
+            NVN_LOG("texture quality: %dx%d sampled from level %d (Settings → Graphics → Texture quality)\n", t.desc.width,
+                    t.desc.height, drop);
+    }
     const bool subida_v1 = NVN_FLAG("subida_v1");
     bool unswizzled_on_gpu = false;  // a dispatch wrote rows for the copies below: a barrier first
     for (uint32_t layer = 0; layer < std::min(L.layers, t.layers); layer++) {
         for (uint32_t level = 0; level < L.levels.size() && level < static_cast<uint32_t>(std::max(t.desc.levels, 1)); level++) {
+            if (static_cast<int>(level) < drop) continue;  // Texture quality: not sampled (texture_drop)
             const LevelLayout& lv = L.levels[level];
             const size_t linear_size = size_t{lv.width_blocks} * bpb * lv.height_blocks * lv.depth;
             if (linear_size > kStagingChunk) {
@@ -14861,6 +14886,16 @@ void Executor::draw(const cmd::Draw& in) {
     ds.viewport.y += ds.viewport.height;
     ds.viewport.height = -ds.viewport.height;
     ds.scissor = st_.scissor_set ? st_.scissor : VkRect2D{{0, 0}, rp_extent_};
+    if (rp_scale_ != 1.0f && st_.scissor_set) {
+        // The scissor too, outward to whole pixels and inside the image. Left in the game's pixels, the far cascades
+        // of a smaller shadow atlas (Low/Medium) were cut away: their boxes start past the image's edge.
+        const double s = rp_scale_;
+        const int64_t x0 = std::clamp<int64_t>(static_cast<int64_t>(std::floor(st_.scissor.offset.x * s)), 0, rp_extent_.width);
+        const int64_t y0 = std::clamp<int64_t>(static_cast<int64_t>(std::floor(st_.scissor.offset.y * s)), 0, rp_extent_.height);
+        const int64_t x1 = std::clamp<int64_t>(static_cast<int64_t>(std::ceil((int64_t{st_.scissor.offset.x} + st_.scissor.extent.width) * s)), x0, rp_extent_.width);
+        const int64_t y1 = std::clamp<int64_t>(static_cast<int64_t>(std::ceil((int64_t{st_.scissor.offset.y} + st_.scissor.extent.height) * s)), y0, rp_extent_.height);
+        ds.scissor = {{static_cast<int32_t>(x0), static_cast<int32_t>(y0)}, {static_cast<uint32_t>(x1 - x0), static_cast<uint32_t>(y1 - y0)}};
+    }
     // The HUD over the wider world (hud_place): MH Stories 2 draws its interface with one vertex shader, laid out for
     // 1280 pixels, into the scene-sized target before it's copied to the window; each element's vertices and matrix
     // say where it is. Original (like the MH Rise port): in the field an element on the left third stays, one on the
