@@ -1909,6 +1909,13 @@ private:
     VkPipeline unswizzle_pipeline_ = VK_NULL_HANDLE;
     bool unswizzle_setup_done_ = false;
     uint64_t prof_gpu_unswizzled_ = 0;
+    // Display → Aspect ratio with the HUD at its own shape (MH Rise's port does the same): the game draws its
+    // interface laid out for 1280 pixels into the wider window, at the left; each draw of the window's pass after the
+    // first (the scene composited onto the window) is moved right by half the extra width, so the interface sits as a
+    // centred 16:9 block over the wider world. hud_window_draws_: draws into the window this frame.
+    int hud_offset();
+    uint64_t hud_frame_ = ~uint64_t{0};
+    int hud_window_draws_ = 0;
     // BC textures on a GPU without BC (Mali, PowerVR…; from the MH Rise port): unpacked on the CPU as they're uploaded
     // (bcn.h), or stored as ASTC 4x4 (astc.h), Settings → Graphics → Textures as ASTC, on by default. decode_level: one
     // level's blocks (in rows, as deswizzled) to the image; astc_level its ASTC half.
@@ -7857,6 +7864,16 @@ bool Executor::bc_gpu_decode(const Texture& t, const LevelLayout& lv, VkBuffer b
                              nullptr, 0, nullptr);
     }
     return true;
+}
+
+int Executor::hud_offset() {
+    static const int width = [] {
+        int handheld = 0, docked = 0;
+        if (const char* s = getenv("NIER_ANCHO_JUEGO")) sscanf(s, "%d %d", &handheld, &docked);
+        return handheld;
+    }();
+    if (width <= 1280 || NVN_FLAG("hud_stretch") || NVN_FLAG("hud_spread") || NVN_FLAG("no_hud_center")) return 0;
+    return (width - 1280) / 2;
 }
 
 bool Executor::unswizzle_on_gpu() {
@@ -14762,6 +14779,28 @@ void Executor::draw(const cmd::Draw& in) {
     ds.viewport.y += ds.viewport.height;
     ds.viewport.height = -ds.viewport.height;
     ds.scissor = st_.scissor_set ? st_.scissor : VkRect2D{{0, 0}, rp_extent_};
+    // The HUD centred (hud_offset): draws into the window target (the 1920x1080 window texture with the wider screen's
+    // viewport), all but the frame's first there (the scene composite), moved right
+    if (const int off = hud_offset(); off > 0 && st_.rt.count > 0 && st_.rt.colors[0] && st_.rt.colors[0]->desc.width == 1920 &&
+                                      st_.rt.colors[0]->desc.height == 1080 &&
+                                      std::lround(st_.viewport.width) == 1280 + 2 * off) {
+        if (hud_frame_ != frame_) hud_frame_ = frame_, hud_window_draws_ = 0;
+        const bool composite = hud_window_draws_++ == 0;
+        if (!composite) {
+            ds.viewport.x += static_cast<float>(off);
+            if (st_.scissor_set) ds.scissor.offset.x += off;
+        }
+        // (a few frames in the log, to check which draw is the composite)
+        if (frame_ % 900 == 0 && frame_ >= 900 && frame_ <= 2700 && hud_window_draws_ <= 40) {
+            const ProgramStage* vsp = st_.stages[static_cast<int>(Stage::Vertex)];
+            const ProgramStage* psp = st_.stages[static_cast<int>(Stage::Fragment)];
+            NVN_LOG("[hud] f%llu window draw %d: vs %016llx ps %016llx, %d vertices x%d, scissor %s %d,%d %ux%u%s\n",
+                    static_cast<unsigned long long>(frame_), hud_window_draws_, static_cast<unsigned long long>(vsp ? vsp->print : 0),
+                    static_cast<unsigned long long>(psp ? psp->print : 0), in.count, in.instances, st_.scissor_set ? "on" : "off",
+                    st_.scissor.offset.x, st_.scissor.offset.y, st_.scissor.extent.width, st_.scissor.extent.height,
+                    composite ? " (composite: not moved)" : "");
+        }
+    }
     if (rp_scale_ != 1.0f && st_.scissor_set) {
         const float s = rp_scale_;
         const int32_t x0 = static_cast<int32_t>(std::floor(ds.scissor.offset.x * s));

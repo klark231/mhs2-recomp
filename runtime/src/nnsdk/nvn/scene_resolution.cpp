@@ -265,11 +265,14 @@ void screen_probe() {
 
 // Display → Aspect ratio, the interface: with the game's screen wider than 1280 (loader/game_window.cpp) the HUD keeps
 // its 1280-wide layout and sits at the left. Two 1280x720 sizes in main's data, filled as the game starts (found by
-// the [res probe] of 2026-12-04), are the likely base the interface lays itself out on: they get the wider width too,
-// logged once. <data>/no_ui_wide (live): left as they are.
+// the [res probe] of 2026-12-04), are a base part of the interface lays itself out on (the minimap moves to the right
+// edge with them; the quest list, the area name and the title logo don't): with HUD shape → Spread (hud_spread) they get
+// the wider width, logged once.
 void wide_ui_sizes() {
     const int sw = screen_width();
-    if (sw == 1280 || NVN_FLAG("no_ui_wide")) return;
+    // (only with HUD shape → Spread: by default the HUD is drawn as a centred 16:9 block instead, executor.cpp hud_offset,
+    // which needs its 1280 layout)
+    if (sw == 1280 || !NVN_FLAG("hud_spread") || NVN_FLAG("hud_stretch")) return;
     static bool told[2] = {};
     constexpr size_t kAt[] = {0x23b0a80, 0x23b6578};
     for (size_t k = 0; k < std::size(kAt); k++) {

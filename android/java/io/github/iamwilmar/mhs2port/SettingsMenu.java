@@ -278,11 +278,15 @@ final class SettingsMenu {
                         tr("Force 16:10", "强制 16:10"), tr("Stretch to screen", "铺满屏幕")},
                 new String[] {null, "aspect_4_3", "aspect_21_9", "aspect_16_10", "aspect_stretch"});
         exclusive(tr("HUD shape", "HUD 形状"),
-                tr("How the game fills an aspect ratio other than 16:9. Original: the game renders at that shape and shows "
-                        + "more of the world at the sides. Stretched: the game's 16:9 picture and its HUD are stretched out "
-                        + "to the edges together, as before. Takes effect on the next start.",
-                        "使用 16:9 以外的比例时游戏如何填满画面。原始比例：游戏按该比例渲染，两侧可见更多场景。拉伸：游戏的 16:9 画面连同 HUD 一起拉伸至边缘（以前的效果）。下次启动生效。"),
-                new String[] {tr("Original", "原始比例"), tr("Stretched", "拉伸")}, new String[] {null, "hud_stretch"});
+                tr("How the interface fills an aspect ratio other than 16:9. Centred: the game renders the wider world and "
+                        + "the HUD and menus stay a 16:9 block in the middle (as in the MH Rise port). Stretched: the game "
+                        + "stays 16:9 and its picture and HUD are stretched out to the edges together. Spread (experimental): "
+                        + "the wider world, and the parts of the HUD that can follow the screen's edges do (the minimap); the "
+                        + "rest stays at the left. Takes effect on the next start.",
+                        "使用 16:9 以外的比例时界面如何填满画面。居中：游戏渲染更宽的场景，HUD 与菜单保持在中间的 16:9 区域（与 MH Rise 移植版相同）。"
+                                + "拉伸：游戏保持 16:9，画面连同 HUD 一起拉伸至边缘。展开（实验性）：更宽的场景，能贴靠屏幕边缘的 HUD 部分会贴靠（如小地图），其余仍在左侧。下次启动生效。"),
+                new String[] {tr("Centred", "居中"), tr("Stretched", "拉伸"), tr("Spread (experimental)", "展开（实验性）")},
+                new String[] {null, "hud_stretch", "hud_spread"});
         appToggle(tr("Expand into the cutout", "使用摄像头挖孔区域"),
                 tr("Use the strip beside the camera cutout too. Off: Android keeps the picture clear of it. Takes effect on "
                         + "the next start.", "允许游戏延伸到摄像头挖孔旁的区域。关闭时 Android 会避开该区域。下次启动生效。"),
@@ -1696,7 +1700,7 @@ final class SettingsMenu {
         "lsfg_sin_guarda", "sin_sombras", "sombras_media", "sombras_baja", "resolution_240", "resolution_360", "resolution_432", "resolution_480",
         "resolution_576", "resolution_648", "resolution_720", "dynres_standard", "dynres_wide", "sin_precalentado", "sin_pipelines_async", "pipeline_threads_1", "pipeline_threads_2",
         "pipeline_threads_3", "pipeline_threads_6", "async_present", "gpu_unswizzle", "no_shader_record", "no_shader_warmup",
-        "migas", "capture_button", "short_subgroups", "no_robust", "perf_stats", "sin_prepase", "no_bcat", "mali_subgroups", "robusto", "aspect_4_3", "aspect_21_9", "aspect_16_10", "aspect_stretch", "hud_stretch", "no_bc_astc", "bc_on_cpu", "sync_astc", "astc_cache_in_data_folder", "barreras_justas", "barrier_bits", "sin_aplazar_graficos", "no_adpf", "low_memory", "memory_saver", "sin_bindless_arrays",
+        "migas", "capture_button", "short_subgroups", "no_robust", "perf_stats", "sin_prepase", "no_bcat", "mali_subgroups", "robusto", "aspect_4_3", "aspect_21_9", "aspect_16_10", "aspect_stretch", "hud_stretch", "hud_spread", "no_bc_astc", "bc_on_cpu", "sync_astc", "astc_cache_in_data_folder", "barreras_justas", "barrier_bits", "sin_aplazar_graficos", "no_adpf", "low_memory", "memory_saver", "sin_bindless_arrays",
         "sin_afinidad", "video_hw", "registro", "botones_xbox",
         "botones_retro", "sin_fps", TV_MODE, SYSTEM_BARS,
     };
