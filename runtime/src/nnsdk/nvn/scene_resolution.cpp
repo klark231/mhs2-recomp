@@ -263,36 +263,11 @@ void screen_probe() {
             now[11], now[12]);
 }
 
-// Display → Aspect ratio, the interface: with the game's screen wider than 1280 (loader/game_window.cpp) the HUD keeps
-// its 1280-wide layout and sits at the left. Two 1280x720 sizes in main's data, filled as the game starts (found by
-// the [res probe] of 2026-12-04), are a base part of the interface lays itself out on (the minimap moves to the right
-// edge with them; the quest list, the area name and the title logo don't): with HUD shape → Spread (hud_spread) they get
-// the wider width, logged once.
-void wide_ui_sizes() {
-    const int sw = screen_width();
-    // (only with HUD shape → Spread: by default the HUD is drawn as a centred 16:9 block instead, executor.cpp hud_offset,
-    // which needs its 1280 layout)
-    if (sw == 1280 || !NVN_FLAG("hud_spread") || NVN_FLAG("hud_stretch")) return;
-    static bool told[2] = {};
-    constexpr size_t kAt[] = {0x23b0a80, 0x23b6578};
-    for (size_t k = 0; k < std::size(kAt); k++) {
-        volatile int32_t* v = reinterpret_cast<volatile int32_t*>(main_at(kAt[k]));
-        if (v[0] == 1280 && v[1] == 720) {
-            v[0] = sw;
-            if (!told[k]) {
-                told[k] = true;
-                NVN_LOG("[ui wide] main+0x%zx: 1280x720 -> %dx720\n", kAt[k], sw);
-            }
-        }
-    }
-}
-
 void scene_resolution(int64_t period_ns) {
     SceneResolution& s = g_scene;
     res_probe::census_tick();
     if (!check(s)) return;
     if (getenv("NIER_ANCHO_JUEGO") || NVN_FLAG("registro")) screen_probe();
-    wide_ui_sizes();
     const bool wide = NVN_FLAG("dynres_wide"), standard = !wide && NVN_FLAG("dynres_standard");
     const float* rates = wide ? kWide : kStandard;
     const int levels = wide ? static_cast<int>(std::size(kWide)) : static_cast<int>(std::size(kStandard));

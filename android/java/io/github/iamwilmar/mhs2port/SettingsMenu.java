@@ -270,23 +270,20 @@ final class SettingsMenu {
                 tr("The shape of the picture on your screen. 16:9 is the game's own, with black bars at the sides on a "
                         + "long phone. The others make the game render at that shape, so 21:9 or Stretch on a long phone "
                         + "shows more of the world at the sides, never stretched. The game sets its screen size as it starts: "
-                        + "restart the game after changing this (experimental: if the menus or the HUD look wrong, set HUD "
-                        + "shape to Stretched).",
+                        + "restart the game after changing this. HUD shape below says how the interface fits the wider picture.",
                         "画面在屏幕上的比例。默认 16:9，长屏两侧留黑。其他选项让游戏按该比例渲染，21:9 或铺满屏幕可在两侧看到更多场景，不会拉伸。"
-                                + "游戏在启动时确定画面尺寸：更改后请重启游戏（实验性：若菜单或 HUD 显示异常，请将 HUD 形状设为拉伸）。"),
+                                + "游戏在启动时确定画面尺寸：更改后请重启游戏。下方的 HUD 形状决定界面如何适配更宽的画面。"),
                 new String[] {tr("Default (16:9)", "默认（16:9）"), tr("Force 4:3", "强制 4:3"), tr("Force 21:9", "强制 21:9"),
                         tr("Force 16:10", "强制 16:10"), tr("Stretch to screen", "铺满屏幕")},
                 new String[] {null, "aspect_4_3", "aspect_21_9", "aspect_16_10", "aspect_stretch"});
         exclusive(tr("HUD shape", "HUD 形状"),
-                tr("How the interface fills an aspect ratio other than 16:9. Centred: the game renders the wider world and "
-                        + "the HUD and menus stay a 16:9 block in the middle (as in the MH Rise port). Stretched: the game "
-                        + "stays 16:9 and its picture and HUD are stretched out to the edges together. Spread (experimental): "
-                        + "the wider world, and the parts of the HUD that can follow the screen's edges do (the minimap); the "
-                        + "rest stays at the left. Takes effect on the next start.",
-                        "使用 16:9 以外的比例时界面如何填满画面。居中：游戏渲染更宽的场景，HUD 与菜单保持在中间的 16:9 区域（与 MH Rise 移植版相同）。"
-                                + "拉伸：游戏保持 16:9，画面连同 HUD 一起拉伸至边缘。展开（实验性）：更宽的场景，能贴靠屏幕边缘的 HUD 部分会贴靠（如小地图），其余仍在左侧。下次启动生效。"),
-                new String[] {tr("Centred", "居中"), tr("Stretched", "拉伸"), tr("Spread (experimental)", "展开（实验性）")},
-                new String[] {null, "hud_stretch", "hud_spread"});
+                tr("How the HUD and menus fill an aspect ratio other than 16:9; the 3D world is wider either way. Original: "
+                        + "each part keeps its shape and goes to its own side of the screen (the minimap and quest list to "
+                        + "the right edge, the middle ones to the middle), as in the MH Rise port. Stretched: they're "
+                        + "stretched out to the edges. Applies at once.",
+                        "使用 16:9 以外的比例时 HUD 与菜单如何铺开；两种方式下 3D 场景都会变宽。原始比例：各部分保持原有形状并贴靠各自的一侧（小地图与任务列表贴右侧，中间的居中），与 MH Rise 移植版相同。"
+                                + "拉伸：拉伸至屏幕边缘。立即生效。"),
+                new String[] {tr("Original", "原始比例"), tr("Stretched", "拉伸")}, new String[] {null, "hud_stretch"});
         appToggle(tr("Expand into the cutout", "使用摄像头挖孔区域"),
                 tr("Use the strip beside the camera cutout too. Off: Android keeps the picture clear of it. Takes effect on "
                         + "the next start.", "允许游戏延伸到摄像头挖孔旁的区域。关闭时 Android 会避开该区域。下次启动生效。"),

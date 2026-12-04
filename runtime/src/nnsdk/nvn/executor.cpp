@@ -1909,13 +1909,13 @@ private:
     VkPipeline unswizzle_pipeline_ = VK_NULL_HANDLE;
     bool unswizzle_setup_done_ = false;
     uint64_t prof_gpu_unswizzled_ = 0;
-    // Display → Aspect ratio with the HUD at its own shape (MH Rise's port does the same): the game draws its
-    // interface laid out for 1280 pixels into the wider window, at the left; each draw of the window's pass after the
-    // first (the scene composited onto the window) is moved right by half the extra width, so the interface sits as a
-    // centred 16:9 block over the wider world. hud_window_draws_: draws into the window this frame.
-    int hud_offset();
-    uint64_t hud_frame_ = ~uint64_t{0};
-    int hud_window_draws_ = 0;
+    // Display → Aspect ratio, the HUD over the wider world (hud_place, in draw's dynamic state). hud_extra: the screen's
+    // width over 1280 (0: 16:9). hud_shader: the interface's vertex shader.
+    int hud_extra();
+    static bool hud_shader(uint64_t print);
+    void hud_place(const cmd::Draw& in, int extra, VkViewport& viewport, VkRect2D& scissor);
+    std::unordered_set<uint64_t> hud_logged_;
+    uint64_t hud_frame_ = ~uint64_t{0};  // the last frame an interface draw went through hud_place
     // BC textures on a GPU without BC (Mali, PowerVR…; from the MH Rise port): unpacked on the CPU as they're uploaded
     // (bcn.h), or stored as ASTC 4x4 (astc.h), Settings → Graphics → Textures as ASTC, on by default. decode_level: one
     // level's blocks (in rows, as deswizzled) to the image; astc_level its ASTC half.
@@ -7866,14 +7866,62 @@ bool Executor::bc_gpu_decode(const Texture& t, const LevelLayout& lv, VkBuffer b
     return true;
 }
 
-int Executor::hud_offset() {
+int Executor::hud_extra() {
     static const int width = [] {
         int handheld = 0, docked = 0;
         if (const char* s = getenv("NIER_ANCHO_JUEGO")) sscanf(s, "%d %d", &handheld, &docked);
         return handheld;
     }();
-    if (width <= 1280 || NVN_FLAG("hud_stretch") || NVN_FLAG("hud_spread") || NVN_FLAG("no_hud_center")) return 0;
-    return (width - 1280) / 2;
+    return width > 1280 && !NVN_FLAG("no_hud_place") ? width - 1280 : 0;
+}
+
+// The interface's vertex shader in 1.5.2 (its draws into the scene-sized target, the [census] / traces of 2026-12-04:
+// position in stream 0, the element's matrix in ubo0, 2/width and -2/720 in ubo1)
+bool Executor::hud_shader(uint64_t print) { return print == 0xbc3ea21f8f0f21ecull; }
+
+void Executor::hud_place(const cmd::Draw& in, int extra, VkViewport& viewport, VkRect2D& scissor) {
+    const bool stretch = NVN_FLAG("hud_stretch");
+    float shift = 0, scale = 1;
+    if (stretch) {
+        scale = static_cast<float>(1280 + extra) / 1280.0f;
+    } else {
+        // The element's span in layout pixels: its matrix (ubo0: x scale at [0], translation at [12]) on the x of its
+        // vertices when they're a plain quad (4 vertices, no indices, float3 positions at offset 0 of stream 0); else
+        // just its origin
+        const BufferRange& u = st_.bindings[static_cast<int>(Stage::Vertex)].uniforms[0];
+        if (!u.address || u.size < 64) return;
+        const float* m = reinterpret_cast<const float*>(u.address);
+        float x0 = m[12], x1 = m[12];
+        const BufferRange& vb = st_.vertex_buffers[0];
+        const uint32_t stride = st_.streams.empty() ? 0 : st_.streams[0].stride;
+        if (in.index_type < 0 && !in.indirect && in.count > 0 && in.count <= 6 && vb.address && stride >= 12 &&
+            !st_.attribs.empty() && st_.attribs[0].format == 0x22 && st_.attribs[0].offset == 0 &&
+            (static_cast<uint64_t>(in.first) + in.count) * stride <= vb.size) {
+            x0 = 1e9f, x1 = -1e9f;
+            for (int v = 0; v < in.count; v++) {
+                const float* p = reinterpret_cast<const float*>(vb.address + (static_cast<uint64_t>(in.first) + v) * stride);
+                const float x = m[0] * p[0] + m[4] * p[1] + m[12];
+                x0 = std::min(x0, x), x1 = std::max(x1, x);
+            }
+        }
+        if (x1 - x0 >= 1280.0f * 0.75f) {
+            scale = static_cast<float>(1280 + extra) / 1280.0f;  // as wide as the screen: across it
+        } else {
+            const float centre = (x0 + x1) * 0.5f;
+            shift = centre < 1280.0f / 3 ? 0.0f : centre > 1280.0f * 2 / 3 ? static_cast<float>(extra) : extra * 0.5f;
+        }
+    }
+    if (scale != 1.0f) {
+        viewport.x *= scale, viewport.width *= scale;
+        if (st_.scissor_set) {
+            const int32_t a = static_cast<int32_t>(std::floor(scissor.offset.x * scale));
+            const int32_t b = static_cast<int32_t>(std::ceil((scissor.offset.x + static_cast<float>(scissor.extent.width)) * scale));
+            scissor.offset.x = a, scissor.extent.width = static_cast<uint32_t>(std::max(b - a, 0));
+        }
+    } else if (shift != 0.0f) {
+        viewport.x += shift;
+        if (st_.scissor_set) scissor.offset.x += static_cast<int32_t>(shift);
+    }
 }
 
 bool Executor::unswizzle_on_gpu() {
@@ -14779,35 +14827,23 @@ void Executor::draw(const cmd::Draw& in) {
     ds.viewport.y += ds.viewport.height;
     ds.viewport.height = -ds.viewport.height;
     ds.scissor = st_.scissor_set ? st_.scissor : VkRect2D{{0, 0}, rp_extent_};
-    // The HUD centred (hud_offset): draws into the window target (the 1920x1080 window texture with the wider screen's
-    // viewport), all but the frame's first there (the scene composite), moved right
-    if (const int off = hud_offset(); off > 0 && st_.rt.count > 0 && st_.rt.colors[0] && st_.rt.colors[0]->desc.width == 1920 &&
-                                      st_.rt.colors[0]->desc.height == 1080 &&
-                                      std::lround(st_.viewport.width) == 1280 + 2 * off) {
-        if (hud_frame_ != frame_) hud_frame_ = frame_, hud_window_draws_ = 0;
-        const bool composite = hud_window_draws_++ == 0;
-        if (!composite) {
-            ds.viewport.x += static_cast<float>(off);
-            if (st_.scissor_set) ds.scissor.offset.x += off;
-        }
-        // (a few frames in the log, to check which draw is the composite)
-        if (frame_ % 900 == 0 && frame_ >= 900 && frame_ <= 2700 && hud_window_draws_ <= 40) {
-            const ProgramStage* vsp = st_.stages[static_cast<int>(Stage::Vertex)];
+    // The HUD over the wider world (hud_place): MH Stories 2 draws its interface with one vertex shader, laid out for
+    // 1280 pixels, into the scene-sized target before it's copied to the window; each element's own matrix (vertex ubo0)
+    // says where it is. Original (like the MH Rise port): an element on the left third stays, one on the right third
+    // moves to the right edge, one in the middle to the middle, and one as wide as the screen (a backdrop, a fade) is
+    // stretched across it. Stretched (hud_stretch): every element stretched to the width.
+    if (const int extra = hud_extra(); extra > 0 && st_.rt.count > 0 && st_.rt.colors[0] &&
+                                       st_.rt.colors[0]->desc.width == 1280 + extra && st_.rt.colors[0]->desc.height == 720) {
+        const ProgramStage* vsp = st_.stages[static_cast<int>(Stage::Vertex)];
+        if (vsp && hud_shader(vsp->print)) {
+            hud_place(in, extra, ds.viewport, ds.scissor);
+            hud_frame_ = frame_;
+        } else if (vsp && hud_frame_ == frame_ && hud_logged_.size() < 24 && hud_logged_.insert(vsp->print).second) {
+            // (another vertex shader drawing among the interface's: left where it is; logged to see what it is)
             const ProgramStage* psp = st_.stages[static_cast<int>(Stage::Fragment)];
-            NVN_LOG("[hud] f%llu window draw %d: vs %016llx ps %016llx, %d vertices x%d, scissor %s %d,%d %ux%u%s\n",
-                    static_cast<unsigned long long>(frame_), hud_window_draws_, static_cast<unsigned long long>(vsp ? vsp->print : 0),
-                    static_cast<unsigned long long>(psp ? psp->print : 0), in.count, in.instances, st_.scissor_set ? "on" : "off",
-                    st_.scissor.offset.x, st_.scissor.offset.y, st_.scissor.extent.width, st_.scissor.extent.height,
-                    composite ? " (composite: not moved)" : "");
+            NVN_LOG("[hud] among the interface: vs %016llx ps %016llx, %d vertices, not moved\n",
+                    static_cast<unsigned long long>(vsp->print), static_cast<unsigned long long>(psp ? psp->print : 0), in.count);
         }
-    }
-    if (rp_scale_ != 1.0f && st_.scissor_set) {
-        const float s = rp_scale_;
-        const int32_t x0 = static_cast<int32_t>(std::floor(ds.scissor.offset.x * s));
-        const int32_t y0 = static_cast<int32_t>(std::floor(ds.scissor.offset.y * s));
-        const int32_t x1 = static_cast<int32_t>(std::ceil((ds.scissor.offset.x + static_cast<float>(ds.scissor.extent.width)) * s));
-        const int32_t y1 = static_cast<int32_t>(std::ceil((ds.scissor.offset.y + static_cast<float>(ds.scissor.extent.height)) * s));
-        ds.scissor = {{x0, y0}, {static_cast<uint32_t>(std::max(x1 - x0, 0)), static_cast<uint32_t>(std::max(y1 - y0, 0))}};
     }
     if (!rp_area_full_) ds.scissor = intersect(ds.scissor, rp_area_);  // nada fuera del renderArea, pase lo que pase
     memcpy(ds.blend, st_.blend_color, sizeof ds.blend);
@@ -19266,19 +19302,12 @@ void wait_idle() {
 // Display → Aspect ratio (live), like Eden's and the MH Rise port's: the picture in the largest rectangle of its shape
 // that fits the screen, centred, black around it. Never stretched: the rectangle has the shape the game renders at
 // (`content`: 16:9, or the chosen shape when the game started with it, loader/game_window.cpp, so a shape chosen while
-// it runs shows from the next start). Only HUD shape → Stretched stretches the picture, to the chosen shape (Stretch
-// to screen: the whole screen).
+// it runs shows from the next start). The HUD over a wider world: hud_place.
 void picture_rect(VkExtent2D screen, float content, VkExtent2D* out, VkOffset2D* at) {
-    float aspect = content > 0.1f ? content : 16.0f / 9.0f;
-    if (NVN_FLAG("hud_stretch")) {
-        if (NVN_FLAG("aspect_4_3")) aspect = 4.0f / 3.0f;
-        else if (NVN_FLAG("aspect_16_10")) aspect = 16.0f / 10.0f;
-        else if (NVN_FLAG("aspect_21_9")) aspect = 21.0f / 9.0f;
-        else if (NVN_FLAG("aspect_stretch")) aspect = 0.0f;
-    }
+    const float aspect = content > 0.1f ? content : 16.0f / 9.0f;
     *out = screen;
     *at = {};
-    if (aspect <= 0.0f || !screen.width || !screen.height) return;
+    if (!screen.width || !screen.height) return;
     const float shape = static_cast<float>(screen.width) / static_cast<float>(screen.height);
     if (shape > aspect + 0.01f) out->width = std::max(1u, static_cast<uint32_t>(std::lround(screen.height * aspect)));
     else if (shape < aspect - 0.01f) out->height = std::max(1u, static_cast<uint32_t>(std::lround(screen.width / aspect)));

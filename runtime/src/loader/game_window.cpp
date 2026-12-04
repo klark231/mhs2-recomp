@@ -56,7 +56,6 @@ constexpr std::pair<uint32_t, uint32_t> kChecks[] = {
 };
 
 double chosen_shape() {
-    if (nnsdk::ini::on("hud_stretch")) return 0;  // the game's 16:9 picture, stretched with its HUD
     if (nnsdk::ini::on("aspect_4_3")) return 4.0 / 3.0;
     if (nnsdk::ini::on("aspect_16_10")) return 16.0 / 10.0;
     if (nnsdk::ini::on("aspect_21_9")) return 21.0 / 9.0;
