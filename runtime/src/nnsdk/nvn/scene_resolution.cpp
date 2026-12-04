@@ -263,11 +263,33 @@ void screen_probe() {
             now[11], now[12]);
 }
 
+// Display → Aspect ratio, the interface: with the game's screen wider than 1280 (loader/game_window.cpp) the HUD keeps
+// its 1280-wide layout and sits at the left. Two 1280x720 sizes in main's data, filled as the game starts (found by
+// the [res probe] of 2026-12-04), are the likely base the interface lays itself out on: they get the wider width too,
+// logged once. <data>/no_ui_wide (live): left as they are.
+void wide_ui_sizes() {
+    const int sw = screen_width();
+    if (sw == 1280 || NVN_FLAG("no_ui_wide")) return;
+    static bool told[2] = {};
+    constexpr size_t kAt[] = {0x23b0a80, 0x23b6578};
+    for (size_t k = 0; k < std::size(kAt); k++) {
+        volatile int32_t* v = reinterpret_cast<volatile int32_t*>(main_at(kAt[k]));
+        if (v[0] == 1280 && v[1] == 720) {
+            v[0] = sw;
+            if (!told[k]) {
+                told[k] = true;
+                NVN_LOG("[ui wide] main+0x%zx: 1280x720 -> %dx720\n", kAt[k], sw);
+            }
+        }
+    }
+}
+
 void scene_resolution(int64_t period_ns) {
     SceneResolution& s = g_scene;
     res_probe::census_tick();
     if (!check(s)) return;
     if (getenv("NIER_ANCHO_JUEGO") || NVN_FLAG("registro")) screen_probe();
+    wide_ui_sizes();
     const bool wide = NVN_FLAG("dynres_wide"), standard = !wide && NVN_FLAG("dynres_standard");
     const float* rates = wide ? kWide : kStandard;
     const int levels = wide ? static_cast<int>(std::size(kWide)) : static_cast<int>(std::size(kStandard));
@@ -323,6 +345,26 @@ void scene_resolution(int64_t period_ns) {
             ts.saved = true;
             log_table("the game's", t, ts.game);
         }
+        if (games_own && screen_width() != 1280) {
+            // A wider screen (Display → Aspect ratio): the game's own levels, each snapped as ours are. Its steps of 0.05
+            // are 64 pixels of 1280, but not of 1664 (0.85 of it is 1414 wide, halved down its glow chains to 707, 353..:
+            // the vertical seam, and the picture "adjusting" as the game moves its level while walking)
+            const TableState& main_state = s.tables[t.main];
+            if (!main_state.saved) continue;
+            if (ts.ours && ts.w < 0) continue;  // (done: w < 0 marks these)
+            const int sw = screen_width();
+            for (int i = 0; i < kEntries; i++) {
+                const float mw = main_state.game[2 * i], mh = main_state.game[2 * i + 1];
+                const float ratio_w = mw > 0 ? ts.game[2 * i] / mw : 1.0f, ratio_h = mh > 0 ? ts.game[2 * i + 1] / mh : 1.0f;
+                const int w_px = std::min(sw, snap(mw * sw, 64)), h_px = std::min(720, snap(mh * 720, 16));
+                v[2 * i] = std::min(1.0f, (w_px + 0.25f) / sw * ratio_w);
+                v[2 * i + 1] = std::min(1.0f, (h_px + 0.25f) / 720.0f * ratio_h);
+            }
+            ts.ours = true, ts.w = -1, ts.h = -1;
+            changed = true;
+            NVN_LOG("scene resolution: %s: the game's own levels, snapped to %d pixels wide\n", t.name, sw);
+            continue;
+        }
         if (games_own) {
             if (!ts.ours) continue;
             for (int i = 0; i < kEntries * 2; i++) v[i] = ts.game[i];
@@ -366,7 +408,7 @@ void scene_resolution(int64_t period_ns) {
             NVN_LOG("scene resolution: %s: %.5f x %.5f (%dx%d of its main table's %dx720)\n", t.name, w, h, w_px, h_px,
                     screen_width());
     }
-    changed |= set_mask(s, !games_own);
+    changed |= set_mask(s, !games_own || screen_width() != 1280);
     if (changed) ask_remake(s);
 }
 
