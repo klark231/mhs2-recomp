@@ -8,17 +8,17 @@
 //     fcmp   sB, s0 / b.pl  ->  low LOD (4) when farther, else  ldr [xC, #0x19c] / fcmp / csinc  ->  middle (2) or full (1)
 //
 // Nine copies (uModel's draw and its shadow/cull passes, and the model classes built on it), all found by that
-// pattern. Here the distance is multiplied before the comparisons instead of truncated:
+// pattern. Here the distance is divided by the chosen share before the comparisons instead of truncated:
 //
-//     fmov   sB, #factor
-//     fmul   s0, s0, sB
+//     fmov   sB, #share          (0.25, 0.5, 0.75, 1.5, 2: all fmov immediates)
+//     fdiv   s0, s0, sB
 //     ldr    sB, [xC, #0x198]
 //
 // s0 is only overwritten after the choice at every site, sB is reloaded right after, and wA was only the truncated
-// copy. A factor below 1 keeps the full model farther (0.5: twice as far); above 1, sooner (cheaper).
+// copy. 50 %: the full model reaches half as far (cheaper); 200 %: twice as far.
 //
 // And main+0x10fa590, the helper that answers the LOD for a distance passed as an integer (w1). Its 16 instructions are
-// rewritten without branches between the two comparisons, which frees room for the multiply (its "fixed LOD type"
+// rewritten without branches between the two comparisons, which frees room for the division (its "fixed LOD type"
 // return keeps its value: the tbz goes straight to the ret).
 
 #include "loader/model_detail.h"
@@ -76,25 +76,25 @@ bool fmov_imm8(float value, uint32_t* imm8) {
 }
 
 constexpr uint32_t fmov_s(unsigned rd, uint32_t imm8) { return 0x1E201000u | imm8 << 13 | rd; }
-constexpr uint32_t fmul_s(unsigned rd, unsigned rn, unsigned rm) { return 0x1E200800u | rm << 16 | rn << 5 | rd; }
+constexpr uint32_t fdiv_s(unsigned rd, unsigned rn, unsigned rm) { return 0x1E201800u | rm << 16 | rn << 5 | rd; }
 
-float chosen_factor() {
-    // The multiplier of the distance (the menu shows its inverse: how much farther the detail reaches)
-    if (nnsdk::ini::on("lod_x4")) return 0.25f;
-    if (nnsdk::ini::on("lod_x2")) return 0.5f;
-    if (nnsdk::ini::on("lod_x16")) return 0.625f;
-    if (nnsdk::ini::on("lod_x08")) return 1.25f;
-    if (nnsdk::ini::on("lod_x05")) return 2.0f;
+// The share of the game's distances (Settings → Graphics → Render distance, as the MH Rise port's)
+float chosen_share() {
+    if (nnsdk::ini::on("lod_25")) return 0.25f;
+    if (nnsdk::ini::on("lod_50")) return 0.5f;
+    if (nnsdk::ini::on("lod_75")) return 0.75f;
+    if (nnsdk::ini::on("lod_150")) return 1.5f;
+    if (nnsdk::ini::on("lod_200")) return 2.0f;
     return 1.0f;
 }
 
 }  // namespace
 
 void configure(Module& main) {
-    const float factor = chosen_factor();
-    if (factor == 1.0f) return;
+    const float share = chosen_share();
+    if (share == 1.0f) return;
     uint32_t imm8 = 0;
-    if (!fmov_imm8(factor, &imm8)) return;
+    if (!fmov_imm8(share, &imm8)) return;
     auto* text = reinterpret_cast<uint32_t*>(main.addr(main.seg_off[0]));
     const size_t words = main.seg_size[0] / 4;
 
@@ -118,16 +118,16 @@ void configure(Module& main) {
         const size_t i = site / 4;
         const uint32_t ldr = text[i + 1];
         const unsigned b = ldr & 31;
-        text[i] = fmov_s(b, imm8);       // fmov sB, #factor
-        text[i + 1] = fmul_s(0, 0, b);   // fmul s0, s0, sB
+        text[i] = fmov_s(b, imm8);       // fmov sB, #share
+        text[i + 1] = fdiv_s(0, 0, b);   // fdiv s0, s0, sB
         text[i + 2] = ldr;               // ldr  sB, [xC, #0x198]
     }
     uint32_t* h = &text[kHelper / 4];
     // h[0..2] stay: ldr x8, ldr x9, sbfx x0 (the fixed type, returned as it is)
     h[3] = 0xB6000000u | (44u - 32u) << 19 | (15u - 3u) << 5 | 9u;  // tbz x9, #44, h[15] (the type isn't negative)
-    h[4] = fmov_s(1, imm8);                                       // fmov s1, #factor
+    h[4] = fmov_s(1, imm8);                                       // fmov s1, #share
     h[5] = 0x1E220020u;                                           // scvtf s0, w1
-    h[6] = fmul_s(0, 0, 1);                                       // fmul s0, s0, s1
+    h[6] = fdiv_s(0, 0, 1);                                       // fdiv s0, s0, s1
     h[7] = 0xBD419901u;                                           // ldr s1, [x8, #0x198]   (low)
     h[8] = 0xBD419D02u;                                           // ldr s2, [x8, #0x19c]   (middle)
     h[9] = 0x321F03E9u;                                           // orr w9, wzr, #2
@@ -137,8 +137,8 @@ void configure(Module& main) {
     h[13] = 0x1E202020u;                                          // fcmp s1, s0
     h[14] = 0x1A800000u | 9u << 16 | 4u << 12 | 10u << 5 | 0u;    // csel w0, w10, w9, mi  (4 farther than low)
     h[15] = 0xD65F03C0u;                                          // ret
-    printf("[detail] model LOD distances x%.2f (the distance is multiplied by %.3f at %zu sites and main+%#x)\n",
-           1.0f / factor, factor, sizeof kSites / sizeof kSites[0], kHelper);
+    printf("[detail] render distance %.0f %% (model LOD distances; the distance is divided by %.2f at %zu sites and "
+           "main+%#x)\n", share * 100, share, sizeof kSites / sizeof kSites[0], kHelper);
 }
 
 }  // namespace model_detail

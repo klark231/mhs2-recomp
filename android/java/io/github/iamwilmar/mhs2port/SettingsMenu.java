@@ -144,7 +144,7 @@ final class SettingsMenu {
     private String[] sectionNames() {
         return new String[] {tr("Display", "显示"), tr("Graphics", "图形"), tr("GPU driver", "GPU 驱动"), tr("Frame generation", "帧生成"),
                 tr("Performance", "性能"), tr("Touch controls", "触控"), tr("Controller", "实体手柄"), tr("Game data", "游戏数据"),
-                tr("Workarounds", "兼容选项"), tr("Debug", "调试")};
+                tr("Debug", "调试")};
     }
 
     private void build() {
@@ -178,7 +178,6 @@ final class SettingsMenu {
             case 5: buildTouch(); break;
             case 6: buildController(); break;
             case 7: buildGameData(); break;
-            case 8: buildWorkarounds(); break;
             default: buildDebug(); break;
         }
     }
@@ -366,10 +365,20 @@ final class SettingsMenu {
                 "sin_sombras_dinamicas", true);
         exclusive(tr("Shadow quality", "阴影质量"),
                 tr("The size of the shadow map (2048x6144 in the field, 1024x3072 in battle), as a share of the game's own. "
-                        + "Lower: softer shadow edges and less GPU work in the shadow passes. Takes effect on the next start.",
+                        + "Lower: softer shadow edges and fewer pixels to fill; the number of objects drawn stays (see Shadow distance). "
+                        + "Takes effect on the next start.",
                         "阴影贴图的尺寸（野外 2048×6144，战斗 1024×3072），相对于游戏原始尺寸。降低后阴影边缘更柔和，阴影绘制的 GPU 负载更低。下次启动生效。"),
-                new String[] {tr("Default (100 %)", "默认（100%）"), tr("Medium (75 %)", "中（75%）"), tr("Low (50 %)", "低（50%）")},
-                new String[] {null, "sombras_media", "sombras_baja"});
+                new String[] {tr("Default (100 %)", "默认（100%）"), tr("Medium (75 %)", "中（75%）"), tr("Low (50 %)", "低（50%）"),
+                        tr("Lowest (25 %)", "最低（25%）")},
+                new String[] {null, "sombras_media", "sombras_baja", "sombras_minima"});
+        exclusive(tr("Shadow distance", "阴影距离"),
+                tr("How far from the camera things cast shadows. The game splits its shadows into three bands by distance; "
+                        + "most of their cost is the number of objects drawn into them (about 1 900 a frame in the field, more "
+                        + "than the scene itself), and the middle and far bands hold most of those. Shorter: past the kept bands "
+                        + "nothing is shadowed. Far more savings than Shadow quality, which only shrinks the picture. Applies "
+                        + "at once.", "物体投射阴影的距离。游戏按距离把阴影分成三段；阴影的主要开销是绘入其中的物体数量（野外每帧约 1900 次，比场景本身还多），而中段和远段占了大部分。缩短后，超出保留段落的地方没有阴影。比阴影质量（只缩小阴影图）节省得多。立即生效。"),
+                new String[] {tr("Full (3 bands)", "完整（三段）"), tr("Medium (2 bands)", "中（两段）"), tr("Short (nearest only)", "短（仅最近）")},
+                new String[] {null, "sombras_dos_cascadas", "sombras_una_cascada"});
 
         header(tr("Picture", "图像"));
         final String[] caps = {null, "fps_20", "fps_25", "fps_40", "fps_45", "60fps"};
@@ -418,15 +427,22 @@ final class SettingsMenu {
                 new String[] {"16x", "4x", tr("Off", "关")}, new String[] {null, "af_4x", "sin_af"});
         if (gpu == null) gpu = GpuInfo.read(folder);
         header(tr("Detail", "细节"));
-        exclusive(tr("Model detail distance", "模型细节距离"),
+        final String[] distances = {"lod_25", "lod_50", "lod_75", null, "lod_150", "lod_200"};
+        choice(tr("Render distance", "渲染距离"),
                 tr("How far from the camera models keep their full detail before the game swaps in its simpler versions "
-                        + "(monsters, people, buildings, rocks, trees). This game has no other draw distance: models are "
-                        + "loaded with the area and only hidden when off screen, so this is where distant things pop. "
-                        + "Farther costs GPU in open areas; nearer is lighter for weak phones. Takes effect on the next start.",
-                        "模型在距离镜头多远时仍保持完整细节，超出后游戏会换成简化模型（怪物、人物、建筑、岩石、树木）。本作没有其他绘制距离：模型随区域加载，只在画面外时隐藏，因此远处物体的突变就发生在这里。更远在开阔区域会增加 GPU 负担；更近适合弱机。下次启动生效。"),
-                new String[] {tr("Default", "默认"), tr("Near (½×)", "近（½×）"), tr("Nearer (0.8×)", "较近（0.8×）"),
-                        tr("Far (1.6×)", "远（1.6×）"), tr("Farther (2×)", "更远（2×）"), tr("Farthest (4×)", "最远（4×）")},
-                new String[] {null, "lod_x05", "lod_x08", "lod_x16", "lod_x2", "lod_x4"});
+                        + "(monsters, people, buildings, rocks, trees), as a share of the game's own distances. This game has no "
+                        + "other draw distance: models come with the area and are only hidden off screen, so this is where "
+                        + "distant things change. Lower is lighter for weak phones; above 100 % costs GPU in open areas. Takes "
+                        + "effect on the next start.",
+                        "模型在距离镜头多远时仍保持完整细节（怪物、人物、建筑、岩石、树木），以游戏原始距离的百分比表示。本作没有其他绘制距离：模型随区域加载，只在画面外时隐藏，远处物体的变化就发生在这里。降低可减轻弱机负担；高于 100% 在开阔区域会增加 GPU 负担。下次启动生效。"),
+                new String[] {"25 %", "50 %", "75 %", tr("100 % (default)", "100%（默认）"), "150 %", "200 %"}, () -> {
+                    for (int i = 0; i < distances.length; i++)
+                        if (distances[i] != null && has(distances[i])) return i;
+                    return 3;
+                }, v -> {
+                    for (int i = 0; i < distances.length; i++)
+                        if (distances[i] != null) put(distances[i], i == v);
+                });
         header(tr("Textures", "纹理"));
         exclusive(tr("Texture quality", "纹理质量"),
                 tr("How sharp the game's textures are up close. Medium and Low skip their largest one or two sizes (never "
@@ -659,8 +675,10 @@ final class SettingsMenu {
                 tr("The game draws every object's depth once before drawing it in colour, so hidden pixels aren't shaded "
                         + "twice. Mali and Adreno already reject those themselves, so on a phone this mostly costs time: "
                         + "about 300-500 draws a frame (several ms of CPU and GPU). On: skipped, and the colour pass tests "
-                        + "depth itself. If something flickers or shows through walls, turn it off. Applies at once.",
-                        "游戏会先绘制所有物体的深度，再绘制颜色，以免被遮挡的像素被着色两次。Mali 与 Adreno 本身已能剔除这些像素，因此在手机上这一步主要是额外开销：每帧约 300-500 次绘制（数毫秒的 CPU 与 GPU）。开启后跳过，由颜色阶段自行进行深度测试。若出现闪烁或穿墙显示请关闭。立即生效。"),
+                        + "depth itself. The game also builds its on-screen shadows from that depth, so this turns shadows off too (the "
+                        + "shadow map isn't drawn either, saving that work as well). If something flickers or shows through "
+                        + "walls, turn it off. Applies at once.",
+                        "游戏会先绘制所有物体的深度，再绘制颜色，以免被遮挡的像素被着色两次。Mali 与 Adreno 本身已能剔除这些像素，因此在手机上这一步主要是额外开销：每帧约 300-500 次绘制（数毫秒的 CPU 与 GPU）。开启后跳过，由颜色阶段自行进行深度测试。游戏的屏幕阴影也由这份深度生成，因此会一并关闭阴影（阴影贴图也不再绘制，同样省下这部分开销）。若出现闪烁或穿墙显示请关闭。立即生效。"),
                 "sin_prepase", false);
         flag(tr("Skip empty GPU barriers", "跳过空 GPU 屏障"),
                 tr("Many of the GPU's full stops in a frame come right after another one with nothing in between, and still "
@@ -798,11 +816,9 @@ final class SettingsMenu {
                     });
     }
 
-    // ---- Workarounds: for one GPU or driver's bugs, as the MH Rise port's "Driver workarounds" ----------------------------
+    // ---- Debug → Shaders and Driver workarounds: for one GPU or driver's bugs (as the MH Rise port's) --------------------
     private void buildWorkarounds() {
         if (gpu == null) gpu = GpuInfo.read(folder);
-        note(tr("Fixes for one GPU's or driver's bugs. Leave them as they are unless something draws wrong, and change one "
-                + "at a time.", "针对特定 GPU 或驱动问题的修正。除非画面异常，否则保持默认；每次只改一项。"));
         header(tr("Shaders", "着色器"));
         flag(tr("Texture arrays (bindless)", "纹理数组（无绑定）"),
                 tr("How shaders read many of the game's textures at once. Turn it off if your driver draws things black. "
@@ -819,12 +835,12 @@ final class SettingsMenu {
                         + "miscompiles some without it: the hunter's face skinning).", "在交给驱动前用 spirv-opt 优化游戏的计算着色器（高通驱动不优化时会编译错部分着色器）。") + tr(" Shaders are translated again; takes effect on the next start.", " 着色器会重新翻译，下次启动生效。"),
                 "sin_spirv_opt", true);
         if (gpu.adreno()) {
-            header(tr("Qualcomm (Adreno)", "高通（Adreno）"));
-            flag(tr("Return after a switch", "switch 后返回"),
+            header(tr("Driver workarounds", "驱动兼容选项"));
+            flag(tr("Qualcomm: return after a switch", "高通：switch 后返回"),
                     tr("A return on a switch's impossible path instead of \"unreachable\", which Qualcomm's driver mishandles.",
                             "switch 不可达的分支使用 return 代替「unreachable」，高通驱动处理后者有误。") + tr(" Shaders are translated again; takes effect on the next start.", " 着色器会重新翻译，下次启动生效。"),
                     "sin_return_qualcomm", true);
-            flag(tr("Emulated shuffle", "模拟 shuffle"),
+            flag(tr("Qualcomm: emulated shuffle", "高通：模拟 shuffle"),
                     tr("Shuffles with a dynamic index are emulated, as in Eden.", "模拟动态索引的 shuffle 操作，与 Eden 相同。") + tr(" Shaders are translated again; takes effect on the next start.", " 着色器会重新翻译，下次启动生效。"),
                     "sin_shuffle_qualcomm", true);
             note(tr("Render pass shortcuts: for flicker that only shows with tiled rendering. Turn on one at a time to "
@@ -842,22 +858,22 @@ final class SettingsMenu {
                     "sin_area", false);
         }
         if (gpu.mali()) {
-            header(tr("Mali", "Mali"));
-            flag(tr("Return after a switch", "switch 后返回"),
+            if (!gpu.adreno()) header(tr("Driver workarounds", "驱动兼容选项"));
+            flag(tr("Mali: return after a switch", "Mali：switch 后返回"),
                     tr("The same fix for ARM's driver and PanVK.", "在 ARM 和 PanVK 驱动上使用相同的返回处理。") + tr(" Shaders are translated again; takes effect on the next start.", " 着色器会重新翻译，下次启动生效。"),
                     "no_return_mali", true);
-            flag(tr("Mali subgroup workaround", "Mali 子组兼容"),
+            flag(tr("Mali: subgroup workaround", "Mali：子组兼容"),
                     tr("On GPUs whose subgroups are smaller than the Switch's 32 (Mali: 16), translate shaders without subgroup "
                             + "operations, as the MH Rise port needs. MH Stories 2 doesn't seem to, and it's slower, so off. "
                             + "Shaders are translated again; takes effect on the next start.",
                             "在子组小于 Switch 的 32 的 GPU 上（Mali 为 16），翻译着色器时不使用子组操作（MH Rise 移植版需要）。MH Stories 2 似乎不需要，且会更慢，因此默认关闭。着色器会重新翻译，下次启动生效。"),
                     "mali_subgroups", false);
-            flag(tr("Quad swaps for derivatives", "导数用四元组交换"),
+            flag(tr("Mali: quad swaps for derivatives", "Mali：导数用四元组交换"),
                     tr("Even without subgroups, the game's screen-space derivatives use quad swaps (cheap and exact). Off: "
                             + "emulated, for a driver that gets them wrong.", "即使不使用子组，游戏的屏幕空间导数仍使用四元组交换（开销低且精确）。关闭：模拟实现，用于处理有误的驱动。") + tr(" Shaders are translated again; takes effect on the next start.", " 着色器会重新翻译，下次启动生效。"),
                     "no_quad_derivatives", true);
         }
-        header(tr("Buffers", "缓冲区"));
+        if (!gpu.adreno() && !gpu.mali()) header(tr("Driver workarounds", "驱动兼容选项"));
         flag(tr("Guarded buffer reads", "保护缓冲区读取"),
                 tr("Reads past the end of a buffer give 0, as on the Switch, instead of whatever memory is there (Mali can "
                         + "fault on those and drop a frame's work). Costs some speed; off unless something goes black. Takes "
@@ -923,6 +939,7 @@ final class SettingsMenu {
                         + "issue on GitHub.", "将 log.txt、上次会话的日志和设置保存到 Download/mhs2-report.zip，可附加到 GitHub issue。"),
                 this::saveReport);
         if (reportStatus != null) note(reportStatus);
+        buildWorkarounds();  // Shaders and Driver workarounds, after the bug report (as the MH Rise port's)
     }
 
     private void buildTouch() {
@@ -1794,7 +1811,7 @@ final class SettingsMenu {
         "lsfg_sin_guarda", "sin_sombras", "sin_sombras_dinamicas", "sombras_media", "sombras_baja", "texturas_media", "texturas_baja", "resolution_240", "resolution_360", "resolution_432", "resolution_480",
         "resolution_576", "resolution_648", "resolution_720", "dynres_standard", "dynres_wide", "sin_precalentado", "sin_pipelines_async", "pipeline_threads_1", "pipeline_threads_2",
         "pipeline_threads_3", "pipeline_threads_6", "async_present", "gpu_unswizzle", "no_shader_record", "no_shader_warmup",
-        "migas", "capture_button", "lod_x05", "lod_x08", "lod_x16", "lod_x2", "lod_x4", "no_quad_derivatives", "no_return_mali", "sin_area", "sin_store_ops", "sin_clear_diferido", "sin_shuffle_qualcomm", "sin_return_qualcomm", "sin_spirv_opt", "sin_entradas_enteras", "short_subgroups", "no_robust", "perf_stats", "sin_prepase", "no_bcat", "mali_subgroups", "robusto", "aspect_4_3", "aspect_21_9", "aspect_16_10", "aspect_stretch", "hud_stretch", "hud_spread", "no_bc_astc", "bc_on_cpu", "sync_astc", "astc_cache_in_data_folder", "barreras_justas", "barrier_bits", "sin_aplazar_graficos", "no_adpf", "low_memory", "memory_saver", "sin_bindless_arrays",
+        "migas", "capture_button", "lod_25", "lod_50", "lod_75", "lod_150", "lod_200", "sombras_minima", "sombras_dos_cascadas", "sombras_una_cascada", "no_quad_derivatives", "no_return_mali", "sin_area", "sin_store_ops", "sin_clear_diferido", "sin_shuffle_qualcomm", "sin_return_qualcomm", "sin_spirv_opt", "sin_entradas_enteras", "short_subgroups", "no_robust", "perf_stats", "sin_prepase", "no_bcat", "mali_subgroups", "robusto", "aspect_4_3", "aspect_21_9", "aspect_16_10", "aspect_stretch", "hud_stretch", "hud_spread", "no_bc_astc", "bc_on_cpu", "sync_astc", "astc_cache_in_data_folder", "barreras_justas", "barrier_bits", "sin_aplazar_graficos", "no_adpf", "low_memory", "memory_saver", "sin_bindless_arrays",
         "sin_afinidad", "video_hw", "registro", "botones_xbox",
         "botones_retro", "sin_fps", TV_MODE, SYSTEM_BARS,
     };

@@ -6849,12 +6849,14 @@ bool Executor::ensure_image(Texture& t, VkCommandBuffer cmd) {
         t.scale = 2.0f;
     // MH Stories 2's shadow atlas: one D32 depth image, the cascades one above the other (2048x6144 in the field,
     // 1024x3072 in battle; the [probe] lines of log.txt). Settings → Graphics → Shadow quality, read as the atlas is made
-    // (the field's at start-up, so from the next start): sombras_baja at half its size, sombras_media at 3/4. The game
+    // (the field's at start-up, so from the next start): sombras_minima at a quarter of its size, sombras_baja at half,
+    // sombras_media at 3/4. The game
     // samples it with normalized coordinates, so only the framebuffer, the viewport and the scissor follow (as sombras_2x).
     t.shadow_atlas = format == VK_FORMAT_D32_SFLOAT && target == kTarget2D && t.desc.levels <= 1 && t.desc.samples <= 1 &&
                      t.desc.width >= 512 && t.desc.height == 3 * t.desc.width;
     if (t.shadow_atlas && t.scale == 1.0f) {
-        if (NVN_FLAG("sombras_baja")) t.scale = 0.5f;
+        if (NVN_FLAG("sombras_minima")) t.scale = 0.25f;
+        else if (NVN_FLAG("sombras_baja")) t.scale = 0.5f;
         else if (NVN_FLAG("sombras_media")) t.scale = 0.75f;
         if (t.scale != 1.0f)
             NVN_LOG("shadow atlas %dx%d at %ux%u (Settings → Graphics → Shadow quality)\n", t.desc.width, t.desc.height,
@@ -8496,7 +8498,9 @@ VkSampler Executor::sampler(Sampler* s, const Texture* t) {
     // Shadows off (<datos>/sin_sombras, live; Settings → Graphics → Shadows): the comparison always passes, so every read of
     // a shadow map is "lit", drawn or not (the shadow atlas's draws are skipped in draw()). A VkSampler of its own, to come
     // back at once.
-    const bool lit = d.compare_mode != 0 && NVN_FLAG("sin_sombras");
+    // Skipping the depth pre-pass (sin_prepase) takes the shadows with it: MH Stories 2 builds its screen shadow mask
+    // from that depth, so the shadow map would be drawn for nothing (see draw()). Read as lit there too.
+    const bool lit = d.compare_mode != 0 && (NVN_FLAG("sin_sombras") || skip_prepass_);
     VkSampler& out = force_nearest ? s->vk_nearest : lit ? s->vk_lit : legacy_af || game_af ? s->vk_af : s->vk;
     if (out) return out;
     // Las trazas de Xenoblade DE solo traen REPEAT, MIRRORED_REPEAT, CLAMP_TO_BORDER y CLAMP_TO_EDGE (work/analisis_lote5/
@@ -13398,7 +13402,9 @@ void Executor::draw(const cmd::Draw& in) {
         return;
     }
     // Shadows off (<datos>/sin_sombras, live): nothing is drawn into the shadow atlas (its samplers read "lit", sampler()).
-    if (st_.rt.count == 0 && st_.rt.depth && st_.rt.depth->shadow_atlas && NVN_FLAG("sin_sombras")) {
+    // Also with the depth pre-pass skipped (sin_prepase): the game's screen shadow mask is made from that depth, so with
+    // it gone nothing on screen is shadowed whatever the atlas holds (a field frame: ~940 draws saved).
+    if (st_.rt.count == 0 && st_.rt.depth && st_.rt.depth->shadow_atlas && (NVN_FLAG("sin_sombras") || skip_prepass_)) {
         static bool logged = false;
         if (!logged) {
             logged = true;
@@ -13406,6 +13412,20 @@ void Executor::draw(const cmd::Draw& in) {
                     st_.rt.depth->desc.width, st_.rt.depth->desc.height);
         }
         return;
+    }
+    // Shadow distance (<datos>/sombras_dos_cascadas, sombras_una_cascada; live; Settings → Graphics → Shadows): the atlas
+    // holds three cascades one above the other, nearest first, each drawn with its own viewport (y = n · its height). The
+    // far ones lose their casters, and stay as the game resets them each frame (a 4-vertex strip over the cascade, kept:
+    // without it the cascade keeps what it held, and the far shadows went black when it was cut away). Past the kept
+    // cascades nothing is shadowed. A field frame: 289 draws in the nearest, 1016 in the middle, 641 in the far one.
+    if (st_.rt.count == 0 && st_.rt.depth && st_.rt.depth->shadow_atlas && st_.viewport.height > 0.0f) {
+        const int keep = NVN_FLAG("sombras_una_cascada") ? 1 : NVN_FLAG("sombras_dos_cascadas") ? 2 : 3;
+        const int cascade = static_cast<int>(st_.viewport.y / st_.viewport.height + 0.5f);
+        const bool reset = !in.indirect && in.index_type < 0 && in.count == 4 && in.instances <= 1;
+        if (cascade >= keep && !reset) {
+            if (frame_ == trace_frame_) prof_disabled_draws_++;
+            return;
+        }
     }
     // Dynamic shadows off (<datos>/sin_sombras_dinamicas, live; Settings → Graphics → Shadows, like the MH Rise port's):
     // the shadow atlas keeps the scenery's casters and loses the ones with bones (player, monsters, people). MT
