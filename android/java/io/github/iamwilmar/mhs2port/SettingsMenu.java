@@ -379,6 +379,12 @@ final class SettingsMenu {
                         + "at once.", "物体投射阴影的距离。游戏按距离把阴影分成三段；阴影的主要开销是绘入其中的物体数量（野外每帧约 1900 次，比场景本身还多），而中段和远段占了大部分。缩短后，超出保留段落的地方没有阴影。比阴影质量（只缩小阴影图）节省得多。立即生效。"),
                 new String[] {tr("Full (3 bands)", "完整（三段）"), tr("Medium (2 bands)", "中（两段）"), tr("Short (nearest only)", "短（仅最近）")},
                 new String[] {null, "sombras_dos_cascadas", "sombras_una_cascada"});
+        flag(tr("Far shadows at half rate", "远处阴影半速更新"),
+                tr("The far band of shadows (about a third of the shadow work in the field) is redrawn every other frame "
+                        + "and kept in between. Near shadows stay every frame. Far shadows can lag a frame behind a quick "
+                        + "camera turn. Only with Shadow distance at Full. Applies at once.",
+                        "远段阴影（野外约三分之一的阴影开销）隔帧重绘，中间沿用上一帧。近处阴影仍每帧更新。快速转动镜头时远处阴影可能滞后一帧。仅在阴影距离为完整时有效。立即生效。"),
+                "sombras_lejanas_alternas", false);
 
         header(tr("Picture", "图像"));
         final String[] caps = {null, "fps_20", "fps_25", "fps_40", "fps_45", "60fps"};
@@ -636,37 +642,64 @@ final class SettingsMenu {
 
     private void buildFrameGen() {
         header(tr("Frame generation", "帧生成"));
-        note(tr("Lossless Scaling's frame generation (LSFG 2x): one made-up frame between each two of the game's, for "
-                + "smoother motion; the game itself keeps its pace. It needs your own Lossless.dll, from the Lossless "
-                + "Scaling you own on Steam.", "Lossless Scaling 的帧生成（LSFG 2x）：在游戏的每两帧之间生成一帧，让画面更流畅，游戏本身速度不变。需要你自己在 Steam 上购买的 Lossless Scaling 中的 Lossless.dll。"));
+        note(tr("Made-up frames between the game's, for smoother motion; the game itself keeps its pace. The built-in "
+                + "generator needs nothing; Lossless Scaling's needs your own Lossless.dll, from the Lossless Scaling you own "
+                + "on Steam.", "在游戏帧之间生成画面，让动作更流畅，游戏本身速度不变。内置算法无需任何文件；Lossless Scaling 算法需要你自己在 Steam 上购买的 Lossless Scaling 中的 Lossless.dll。"));
         File dll = GameActivity.losslessDll(folder);
-        boolean present = dll != null && dll.isFile();
-        boolean download = new File("/storage/emulated/0/Download/Lossless.dll").isFile();
-        note(present ? tr("Lossless.dll: in the data folder.", "Lossless.dll：已在数据文件夹中。")
-                     : download ? tr("Lossless.dll: found in Download.", "Lossless.dll：已在 Download 中找到。")
-                                : tr("Lossless.dll: not found yet. Import it below.", "Lossless.dll：尚未找到，请在下方导入。"));
-        action(tr("Import Lossless.dll", "导入 Lossless.dll"),
-                tr("Copies the DLL into the data folder (lsfg/Lossless.dll). Only its shaders are read; it never runs. "
-                        + "Lossless.dll in your Download folder works too.", "将 DLL 复制到数据文件夹（lsfg/Lossless.dll）。只读取其中的着色器，不会运行它。放在 Download 文件夹中的 Lossless.dll 也可以使用。"), () -> {
-                    dialog.dismiss();
-                    activity.importLosslessDll();
-                });
+        final boolean lossless = (dll != null && dll.isFile()) || new File("/storage/emulated/0/Download/Lossless.dll").isFile();
         flag(tr("Frame generation", "帧生成"),
-                tr("On: two frames shown for each the game makes. Best with 30 fps and a 60 Hz or faster screen. Applies "
-                        + "within a second.", "开启后游戏每渲染一帧显示两帧。最适合 30 帧配合 60 Hz 或更高刷新率的屏幕。一秒内生效。"),
+                tr("On: made-up frames between the game's. Best with 30 fps and a 60 Hz or faster screen. Applies within a "
+                        + "second.", "开启后在游戏帧之间插入生成帧。最适合 30 帧配合 60 Hz 或更高刷新率的屏幕。一秒内生效。"),
                 "lsfg", false);
+        final boolean builtin = !lossless || has("fg_builtin");
+        choice(tr("Generator", "帧生成算法"),
+                lossless ? tr("Built-in: the port's own, light, on any GPU. Lossless Scaling: sharper, heavier on the GPU, with "
+                                + "its Performance mode for weaker phones. Applies at once.",
+                                "内置：本移植自带，轻量，适用于各种 GPU。Lossless Scaling：更清晰，GPU 开销更大，弱机可用其性能模式。立即生效。")
+                         : tr("Built-in: the port's own, light, on any GPU. Import Lossless.dll below to choose Lossless "
+                                + "Scaling's.", "内置：本移植自带，轻量，适用于各种 GPU。在下方导入 Lossless.dll 后可选择 Lossless Scaling 算法。"),
+                lossless ? new String[] {tr("Built-in", "内置"), "Lossless Scaling"} : new String[] {tr("Built-in", "内置")},
+                () -> lossless && !has("fg_builtin") ? 1 : 0, k -> {
+                    if (!lossless) return;
+                    put("fg_builtin", k == 0);
+                    build();  // (Performance mode shows only for Lossless Scaling)
+                });
+        exclusive(tr("Target", "目标帧率"),
+                tr("Off: one made-up frame between each two real ones (30 → 60). With a target, as many as it takes to "
+                        + "reach it (adaptive, like Lossless Scaling's): at 20 real fps two (60), on a 120 Hz screen up to "
+                        + "three. Never above the screen's refresh rate, and each extra frame costs about as much GPU as the "
+                        + "first, so on a busy GPU it can slow the real frames down. Applies at once.",
+                        "关闭时每两帧真实画面之间插入一帧（30 → 60）。设定目标后按需插帧（自适应，类似 Lossless Scaling）：例如 20 帧到 60 帧插入两帧，120 Hz 屏幕最多三帧。不超过屏幕刷新率；每多插一帧 GPU 开销与第一帧相近，GPU 繁忙时可能拖慢真实帧。立即生效。"),
+                new String[] {tr("Off (2x)", "关闭（2 倍）"), "60 fps", "90 fps", "120 fps"},
+                new String[] {null, "fg_target_60", "fg_target_90", "fg_target_120"});
         exclusive(tr("Motion quality", "运动质量"),
-                tr("The resolution of the motion it measures between frames. Quarter: the lightest, fits next to the game "
-                        + "in open areas. Half and Full: finer, and more GPU time for each made-up frame.",
-                        "帧间运动估计的分辨率。四分之一：最轻，开放区域也能与游戏一起运行。一半和完整：更精细，但每个生成帧需要更多 GPU 时间。"),
+                tr("How finely it follows motion between frames. Quarter: the lightest, fits next to the game in open areas. "
+                        + "Half and Full: sharper with less smearing, and more GPU time for each made-up frame. Applies at once.",
+                        "帧间运动追踪的精细程度。四分之一：最轻，开放区域也能与游戏一起运行。一半和完整：更清晰、拖影更少，但每个生成帧需要更多 GPU 时间。立即生效。"),
                 new String[] {tr("Quarter", "四分之一"), tr("Half", "一半"), tr("Full", "完整")},
                 new String[] {null, "lsfg_flujo_50", "lsfg_flujo_100"});
-        flag(tr("Performance mode", "性能模式"), tr("Lossless's lighter model: less GPU time per made-up frame, a little less clean.",
-                        "Lossless 的轻量模型：每个生成帧占用更少 GPU 时间，画面稍逊。"), "lsfg_media", false);
+        if (!builtin)
+            flag(tr("Performance mode", "性能模式"),
+                    tr("Lossless Scaling's lighter mode: its frames made at 3/4 of the picture, less GPU time for each, a "
+                            + "little softer. Applies at once.", "Lossless Scaling 的轻量模式：以 3/4 分辨率生成帧，每帧 GPU 开销更低，画面稍软。立即生效。"),
+                    "lsfg_media", false);
         flag(tr("Load guard", "负载保护"),
                 tr("Frame generation steps aside for a while when the GPU can't fit it next to the game, then tries again. "
                         + "Off: always on, even if the game slows down.", "GPU 无法同时承担游戏和帧生成时，帧生成会暂时让开，随后重试。关闭：始终开启，即使游戏变慢。"),
                 "lsfg_sin_guarda", true);
+        header("Lossless Scaling");
+        boolean present = dll != null && dll.isFile();
+        boolean download = new File("/storage/emulated/0/Download/Lossless.dll").isFile();
+        note(present ? tr("Lossless.dll: in the data folder.", "Lossless.dll：已在数据文件夹中。")
+                     : download ? tr("Lossless.dll: found in Download.", "Lossless.dll：已在 Download 中找到。")
+                                : tr("Lossless.dll: not found. The built-in generator is used.", "Lossless.dll：未找到，使用内置算法。"));
+        action(tr("Import Lossless.dll", "导入 Lossless.dll"),
+                tr("Copies the DLL into the data folder (lsfg/Lossless.dll). Only its shaders are read; it never runs. "
+                        + "Lossless.dll in your Download folder works too. Restart the game after importing.",
+                        "将 DLL 复制到数据文件夹（lsfg/Lossless.dll）。只读取其中的着色器，不会运行它。放在 Download 文件夹中的 Lossless.dll 也可以使用。导入后请重启游戏。"), () -> {
+                    dialog.dismiss();
+                    activity.importLosslessDll();
+                });
     }
 
     private void buildPerformance() {
@@ -1811,7 +1844,7 @@ final class SettingsMenu {
         "lsfg_sin_guarda", "sin_sombras", "sin_sombras_dinamicas", "sombras_media", "sombras_baja", "texturas_media", "texturas_baja", "resolution_240", "resolution_360", "resolution_432", "resolution_480",
         "resolution_576", "resolution_648", "resolution_720", "dynres_standard", "dynres_wide", "sin_precalentado", "sin_pipelines_async", "pipeline_threads_1", "pipeline_threads_2",
         "pipeline_threads_3", "pipeline_threads_6", "async_present", "gpu_unswizzle", "no_shader_record", "no_shader_warmup",
-        "migas", "capture_button", "lod_25", "lod_50", "lod_75", "lod_150", "lod_200", "sombras_minima", "sombras_dos_cascadas", "sombras_una_cascada", "no_quad_derivatives", "no_return_mali", "sin_area", "sin_store_ops", "sin_clear_diferido", "sin_shuffle_qualcomm", "sin_return_qualcomm", "sin_spirv_opt", "sin_entradas_enteras", "short_subgroups", "no_robust", "perf_stats", "sin_prepase", "no_bcat", "mali_subgroups", "robusto", "aspect_4_3", "aspect_21_9", "aspect_16_10", "aspect_stretch", "hud_stretch", "hud_spread", "no_bc_astc", "bc_on_cpu", "sync_astc", "astc_cache_in_data_folder", "barreras_justas", "barrier_bits", "sin_aplazar_graficos", "no_adpf", "low_memory", "memory_saver", "sin_bindless_arrays",
+        "migas", "capture_button", "fg_builtin", "fg_target_60", "fg_target_90", "fg_target_120", "lod_25", "lod_50", "lod_75", "lod_150", "lod_200", "sombras_minima", "sombras_dos_cascadas", "sombras_una_cascada", "sombras_lejanas_alternas", "no_quad_derivatives", "no_return_mali", "sin_area", "sin_store_ops", "sin_clear_diferido", "sin_shuffle_qualcomm", "sin_return_qualcomm", "sin_spirv_opt", "sin_entradas_enteras", "short_subgroups", "no_robust", "perf_stats", "sin_prepase", "no_bcat", "mali_subgroups", "robusto", "aspect_4_3", "aspect_21_9", "aspect_16_10", "aspect_stretch", "hud_stretch", "hud_spread", "no_bc_astc", "bc_on_cpu", "sync_astc", "astc_cache_in_data_folder", "barreras_justas", "barrier_bits", "sin_aplazar_graficos", "no_adpf", "low_memory", "memory_saver", "sin_bindless_arrays",
         "sin_afinidad", "video_hw", "registro", "botones_xbox",
         "botones_retro", "sin_fps", TV_MODE, SYSTEM_BARS,
     };

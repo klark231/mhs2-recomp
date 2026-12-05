@@ -13426,6 +13426,18 @@ void Executor::draw(const cmd::Draw& in) {
             if (frame_ == trace_frame_) prof_disabled_draws_++;
             return;
         }
+        // Far shadows at half rate (<datos>/sombras_lejanas_alternas, live): the far cascade (641 of a field frame's
+        // ~1 900 atlas draws) is drawn every other frame, its reset strip included, and keeps what it holds in between
+        // (the atlas has its memory to itself and its passes load it). Counted per atlas, so a new one (the battle's)
+        // gets drawn on its first frame. Its matrix is this frame's, so the far shadows can lag a frame behind a fast turn.
+        if (cascade == 2 && keep == 3 && NVN_FLAG("sombras_lejanas_alternas")) {
+            Texture& atlas = *st_.rt.depth;
+            if (atlas.far_cascade_frame != 0 && atlas.far_cascade_frame == frame_) {  // drawn the frame before
+                if (frame_ == trace_frame_) prof_disabled_draws_++;
+                return;
+            }
+            atlas.far_cascade_frame = frame_ + 1;
+        }
     }
     // Dynamic shadows off (<datos>/sin_sombras_dinamicas, live; Settings → Graphics → Shadows, like the MH Rise port's):
     // the shadow atlas keeps the scenery's casters and loses the ones with bones (player, monsters, people). MT
