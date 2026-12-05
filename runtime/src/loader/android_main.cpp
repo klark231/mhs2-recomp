@@ -35,6 +35,7 @@
 #include "loader/crash.h"
 #include "loader/run.h"
 #include "nnsdk/host.h"
+#include "nnsdk/ini.h"
 #include "nnsdk/rutas.h"
 
 namespace {
@@ -589,10 +590,12 @@ void touch_point(int32_t action, float x, float y, int64_t time_ns, int32_t widt
 
 void request_settings();
 void forget_held_keys();
+bool turbo_hotkey(AInputEvent* event);  // (below, with the activity)
 
 int32_t on_input(android_app* app, AInputEvent* event) {
     take_over(event);
     if (AInputEvent_getType(event) == AINPUT_EVENT_TYPE_KEY) {
+        if (turbo_hotkey(event)) return 1;
         // El gesto de "atrás" del sistema desde el borde derecho (aparece una flecha): Android se queda con el toque y manda
         // la tecla BACK. No es el botón del juego (antes hacía de "-"): abre o cierra el panel del HUD (nvn/hud.cpp). Se
         // reconoce porque llega poco después de un toque que se posó en ese borde; el BACK de un botón físico o del borde
@@ -806,11 +809,76 @@ void request_settings() {
     if (pthread_create(&thread, nullptr, settings_opener, nullptr) == 0) pthread_detach(thread);
 }
 
+// The turbo hotkey's (below): the keys it's set to, the controller keys held now, and the ones it swallowed
+std::vector<int32_t> g_hotkey, g_held_keys, g_hotkey_swallowed;
+long long g_hotkey_stamp = -1;
+
 // The window lost the focus (the settings menu, another app): the keys held now let go there, so the game would keep
 // them pressed. They're let go here instead.
 void forget_held_keys() {
     g_key_buttons = 0;
     publish();
+    g_held_keys.clear();
+}
+
+// Turbo (nnsdk/game_speed.cpp does the rest): on or off, from the touch controls' Turbo button or the hotkey
+uint32_t toggle_turbo() {
+    const uint32_t on = g_input.turbo.load() ? 0 : 1;
+    g_input.turbo.store(on);
+    g_input.turbo_serial.fetch_add(1);
+    printf("[turbo] %s\n", on ? "on" : "off");
+    return on;
+}
+
+// The turbo's controller hotkey: turbo_hotkey in mhs2.ini, Android key codes joined by "+", set by the player in
+// Settings → Performance (none until then). The press that completes it toggles the turbo instead of reaching the game,
+// and the buttons the game sees are let go (as the MH Rise port's MOD UI hotkey).
+
+void read_hotkey() {
+    const long long stamp = nnsdk::ini::stamp();
+    if (stamp == g_hotkey_stamp) return;
+    g_hotkey_stamp = stamp;
+    g_hotkey.clear();
+    const auto values = nnsdk::ini::read();
+    const auto it = values.find("turbo_hotkey");
+    if (it == values.end()) return;
+    for (const char* p = it->second.c_str(); *p;) {
+        char* end = nullptr;
+        const long key = strtol(p, &end, 10);
+        if (end == p) break;
+        if (key > 0) g_hotkey.push_back(static_cast<int32_t>(key));
+        p = *end == '+' ? end + 1 : end;
+    }
+}
+
+bool turbo_hotkey(AInputEvent* event) {
+    if (AInputEvent_getDeviceId(event) <= 0) return false;  // (not adb's virtual keys)
+    const int32_t key = AKeyEvent_getKeyCode(event), action = AKeyEvent_getAction(event);
+    auto erase = [](std::vector<int32_t>& v, int32_t k) {
+        const auto it = std::find(v.begin(), v.end(), k);
+        if (it == v.end()) return false;
+        v.erase(it);
+        return true;
+    };
+    if (action == AKEY_EVENT_ACTION_UP) {
+        erase(g_held_keys, key);
+        return erase(g_hotkey_swallowed, key);
+    }
+    if (action != AKEY_EVENT_ACTION_DOWN) return false;
+    if (AKeyEvent_getRepeatCount(event) > 0)
+        return std::find(g_hotkey_swallowed.begin(), g_hotkey_swallowed.end(), key) != g_hotkey_swallowed.end();
+    erase(g_hotkey_swallowed, key);
+    if (std::find(g_held_keys.begin(), g_held_keys.end(), key) == g_held_keys.end()) g_held_keys.push_back(key);
+    read_hotkey();
+    if (g_hotkey.empty() || std::find(g_hotkey.begin(), g_hotkey.end(), key) == g_hotkey.end()) return false;
+    for (int32_t k : g_hotkey)
+        if (std::find(g_held_keys.begin(), g_held_keys.end(), k) == g_held_keys.end()) return false;
+    g_held_keys.clear();
+    g_hotkey_swallowed.push_back(key);
+    g_key_buttons = 0;
+    publish();
+    toggle_turbo();
+    return true;
 }
 
 // --- Vibración ---
@@ -882,6 +950,17 @@ extern "C" JNIEXPORT void JNICALL Java_io_github_iamwilmar_mhs2port_GameActivity
     state = on ? 1 : 0;
     adrenotools_set_turbo(on);
     printf("[gpu] boost %s\n", on ? "on (top GPU clock)" : "off");
+}
+
+// Turbo (the touch controls' Turbo button: on while held, or latched with tap to hold). The state packs on (low 32
+// bits) with the serial each change bumps (high 32), for the button to follow the hotkey too.
+extern "C" JNIEXPORT void JNICALL Java_io_github_iamwilmar_mhs2port_GameActivity_nativeTurboSet(JNIEnv*, jclass, jboolean on) {
+    if ((g_input.turbo.load() != 0) == (on == JNI_TRUE)) return;
+    toggle_turbo();
+}
+
+extern "C" JNIEXPORT jlong JNICALL Java_io_github_iamwilmar_mhs2port_GameActivity_nativeTurboState(JNIEnv*, jclass) {
+    return static_cast<jlong>((static_cast<uint64_t>(g_input.turbo_serial.load()) << 32) | g_input.turbo.load());
 }
 
 extern "C" JNIEXPORT void JNICALL Java_io_github_iamwilmar_mhs2port_GameActivity_nativeTouch(JNIEnv*, jclass, jlong buttons,

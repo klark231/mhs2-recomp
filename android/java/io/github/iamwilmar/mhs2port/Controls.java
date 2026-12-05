@@ -37,7 +37,7 @@ final class Controls {
     // Los controles en pantalla. Cada uno: dónde está su centro (fracción del ancho y del alto de la pantalla), su tamaño
     // (1: el suyo) y si se ve.
     enum Ctl {
-        LSTICK, RSTICK, DPAD, A, B, X, Y, L, R, ZL, ZR, MINUS, PLUS, L3, R3, MENU, MOD, COMBO1, COMBO2, COMBO3, COMBO4,
+        LSTICK, RSTICK, DPAD, A, B, X, Y, L, R, ZL, ZR, MINUS, PLUS, L3, R3, MENU, MOD, TURBO, COMBO1, COMBO2, COMBO3, COMBO4,
         COMBO5, COMBO6, COMBO7, COMBO8;
 
         boolean combo() { return ordinal() >= COMBO1.ordinal(); }
@@ -65,6 +65,7 @@ final class Controls {
         {0.585f, 0.90f, 1}, // R3
         {0.50f, 0.07f, 1}, // MENU
         {0.34f, 0.07f, 1}, // MOD (the MOD UI: only there with Lua scripts installed)
+        {0.66f, 0.07f, 1}, // TURBO (the game's turbo: only there with Settings → Performance → Turbo button on)
         {0.69f, 0.36f, 1}, // COMBO1
         {0.69f, 0.56f, 1}, // COMBO2
         {0.62f, 0.36f, 1}, // COMBO3
@@ -185,6 +186,7 @@ final class Controls {
             case DPAD: return "D-pad";
             case MENU: return "Menu";
             case MOD: return "MOD UI";
+            case TURBO: return "Turbo";
             case MINUS: return "−";
             case PLUS: return "+";
             default:
@@ -418,7 +420,8 @@ final class Controls {
     // A button that presses something by itself: it can have an icon or a label, tap to hold, a copy (not the sticks,
     // the d-pad or the menu)
     static boolean isButton(Ctl c) {
-        return c != null && c != Ctl.LSTICK && c != Ctl.RSTICK && c != Ctl.DPAD && c != Ctl.MENU && c != Ctl.MOD;
+        return c != null && c != Ctl.LSTICK && c != Ctl.RSTICK && c != Ctl.DPAD && c != Ctl.MENU && c != Ctl.MOD
+                && c != Ctl.TURBO;
     }
 
     static boolean isStick(Ctl c) { return c == Ctl.LSTICK || c == Ctl.RSTICK; }

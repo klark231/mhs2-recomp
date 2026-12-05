@@ -39,8 +39,22 @@ final class TouchPad extends View {
         void addButton(int k);
         // The MOD control: the MOD UI opens or closes
         void toggleModUi();
+        // The Turbo control: held (or latched, with tap to hold) or let go: the game's turbo on or off
+        void touchTurbo(boolean on);
         // The editor's Delete took an added button away (its controller buttons too)
         void buttonRemoved();
+    }
+
+    // The Turbo control: a button like the others (hidden or tap to hold in the layout editor), which runs the game's
+    // turbo while it's pressed; lit, with the speed, while the turbo is on (the controller hotkey turns it on too)
+    private boolean turboOn, turboTouch;
+    private String turboText = "x2";
+
+    void setTurbo(boolean on, String text) {
+        if (turboOn == on && turboText.equals(text)) return;
+        turboOn = on;
+        turboText = text;
+        invalidate();
     }
 
     // The MOD control is only there with Lua scripts installed (GameActivity: setModsAvailable)
@@ -247,6 +261,7 @@ final class TouchPad extends View {
             case L: case R: return 0.075f * u;
             case ZL: case ZR: return 0.06f * u;
             case MINUS: case PLUS: case MENU: case MOD: case L3: case R3: return 0.042f * u;
+            case TURBO: return 0.05f * u;
             case A: case B: case X: case Y: return 0.062f * u;
             default: return 0.06f * u;  // combos
         }
@@ -288,7 +303,7 @@ final class TouchPad extends View {
     }
 
     private static boolean isButton(Ctl c) {
-        return c != null && c != Ctl.LSTICK && c != Ctl.RSTICK && c != Ctl.MENU && c != Ctl.MOD;
+        return c != null && c != Ctl.LSTICK && c != Ctl.RSTICK && c != Ctl.MENU && c != Ctl.MOD && c != Ctl.TURBO;
     }
 
     // ---- los dedos ----------------------------------------------------------------------------------------------------
@@ -598,6 +613,12 @@ final class TouchPad extends View {
             if (f.id >= 0 && f.camera && !editing) on |= 2;
         if (on == 0 && (rx != 0 || ry != 0)) on |= 2;  // (the last swipe's stick going back to the middle)
         sticksOn = on;
+        final int t = Ctl.TURBO.ordinal();
+        boolean turbo = !editing && active(Ctl.TURBO) && (pressed(Ctl.TURBO) || (latched[t] && cfg.hold[t]));
+        if (turbo != turboTouch) {
+            turboTouch = turbo;
+            host.touchTurbo(turbo);
+        }
         if (buttons != lastButtons || on != 0 || lastSticks != on) {
             host.send(buttons, on, lx, -ly, rx, -ry);  // (al juego, hacia arriba positivo)
             lastButtons = buttons;
@@ -865,6 +886,12 @@ final class TouchPad extends View {
             glyphs.custom(c, x, y, r, cfg.shape[k] == 0 ? 1 : cfg.shape[k], cfg.icon[k],
                     cfg.label[k] != null ? cfg.label[k] : "MOD", false, down, a, Controls.COLOR_FILLS[cfg.color[k]], picture,
                     cfg.outline[k] / 100f, cfg.fit[k]);
+            return;
+        }
+        if (ctl == Ctl.TURBO) {  // (its own text or the look it was given; lit and with the speed while on)
+            glyphs.custom(c, x, y, r, cfg.shape[k] == 0 ? 1 : cfg.shape[k], cfg.icon[k],
+                    cfg.label[k] != null ? cfg.label[k] : turboOn ? turboText : "▶▶", false, down || turboOn, a,
+                    Controls.COLOR_FILLS[cfg.color[k]], picture, cfg.outline[k] / 100f, cfg.fit[k]);
             return;
         }
         if (ctl == Ctl.MENU && cfg.styled(ctl)) {  // (its gear, unless it has an icon or a label)

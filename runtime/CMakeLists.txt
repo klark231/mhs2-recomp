@@ -69,6 +69,8 @@ add_library(nnsdk SHARED
   src/nnsdk/nvn/scene_resolution.cpp
   src/nnsdk/nvn/hud.cpp
   src/nnsdk/nvn/filters.cpp
+  src/nnsdk/nvn/reshade/engine.cpp
+  src/nnsdk/nvn/reshade/reshade.cpp
   src/nnsdk/nvn/fsr.cpp
   src/nnsdk/os.cpp
   src/nnsdk/vi.cpp
@@ -78,6 +80,7 @@ add_library(nnsdk SHARED
   src/nnsdk/album.cpp
   src/nnsdk/bcat.cpp
   src/nnsdk/cheats.cpp
+  src/nnsdk/game_speed.cpp
   src/nnsdk/crypto.cpp
   src/nnsdk/cxx_ios.cpp
   src/nnsdk/ec.cpp
@@ -135,6 +138,19 @@ target_compile_definitions(astcenc PRIVATE ASTCENC_NEON=1 ASTCENC_SVE=0 ASTCENC_
 target_compile_options(astcenc PRIVATE -w -O2)
 target_include_directories(astcenc PUBLIC ${EXTERNAL}/astcenc)
 target_link_libraries(nnsdk PRIVATE astcenc)
+# ReShade's FX compiler (BSD-3, Patrick Mours; external/reshadefx, from crosire/reshade's source/effect_*): ReShade
+# effects to SPIR-V for nvn/reshade. SPIR-V's headers (MIT-style, Khronos) in external/spirv.
+add_library(reshadefx STATIC
+  ${EXTERNAL}/reshadefx/effect_codegen_spirv.cpp
+  ${EXTERNAL}/reshadefx/effect_expression.cpp
+  ${EXTERNAL}/reshadefx/effect_lexer.cpp
+  ${EXTERNAL}/reshadefx/effect_parser_exp.cpp
+  ${EXTERNAL}/reshadefx/effect_parser_stmt.cpp
+  ${EXTERNAL}/reshadefx/effect_preprocessor.cpp
+  ${EXTERNAL}/reshadefx/effect_symbol_table.cpp)
+target_include_directories(reshadefx PUBLIC ${EXTERNAL}/reshadefx ${EXTERNAL}/spirv)
+target_compile_options(reshadefx PRIVATE -w -O2)
+target_link_libraries(nnsdk PRIVATE reshadefx)
 target_include_directories(nnsdk PRIVATE ${EXTERNAL}/volk)
 target_compile_definitions(nnsdk PRIVATE VK_NO_PROTOTYPES VK_USE_PLATFORM_ANDROID_KHR)
 target_link_libraries(nnsdk PRIVATE adrenotools android mediandk aaudio z jnigraphics dl)

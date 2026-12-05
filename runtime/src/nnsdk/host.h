@@ -34,6 +34,10 @@ struct NnsdkInput {
     // llega la tecla BACK): abre o cierra el panel del HUD. En los 32 bits altos, el touch_serial del toque que lo hizo; en
     // los bajos, una cuenta que sube con cada gesto.
     std::atomic<uint64_t> hud_gesture{0};
+    // Turbo (nnsdk/game_speed.cpp): 1 while on, toggled by the touch controls' Turbo button (the loader, from Java) and by
+    // the controller hotkey the player set (the loader); turbo_serial goes up with each toggle, so Java can follow.
+    std::atomic<uint32_t> turbo{0};
+    std::atomic<uint32_t> turbo_serial{0};
 };
 
 // La ventana de Android: se destruye al irse la app a segundo plano (o al apagar la pantalla) y llega otra al volver.

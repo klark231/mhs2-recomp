@@ -130,6 +130,7 @@ public final class GameActivity extends NativeActivity implements TouchPad.Host 
         pad.setRedrawFps(touchFps());
         // The game's window has to be there to hang the panel on: after the first pass through the queue.
         getWindow().getDecorView().post(this::showPad);
+        getWindow().getDecorView().post(turboWatch);
         applyRefreshRate();
         showSaveMessage();
     }
@@ -263,6 +264,8 @@ public final class GameActivity extends NativeActivity implements TouchPad.Host 
     }
 
     static native void nativeTurbo(boolean on);
+    static native void nativeTurboSet(boolean on);  // the touch controls' Turbo button
+    static native long nativeTurboState();      // on (low 32 bits), the toggles' count (high): the hotkey toggles it too
 
     // GPU boost (Performance): on while the game is in front, if the switch is on and the phone has a Snapdragon (Adreno)
     private void applyTurbo(boolean front) {
@@ -424,6 +427,46 @@ public final class GameActivity extends NativeActivity implements TouchPad.Host 
         // (no MOD UI in this port: the MOD control never shows)
     }
 
+    // ---- Turbo (Settings → Performance → Turbo; runtime nnsdk/game_speed.cpp) -----------------------------------------
+
+    @Override
+    public void touchTurbo(boolean on) {
+        try {
+            nativeTurboSet(on);
+            if (pad != null) pad.setTurbo(on, turboLabel());
+        } catch (UnsatisfiedLinkError ignored) {
+        }
+    }
+
+    // What the Turbo control shows while on: the speed (mhs2.ini turbo_speed, percent)
+    String turboLabel() {
+        File folder = SettingsMenu.gameFolder(this);
+        int percent = turboPercent(folder != null ? new Ini(folder) : null);
+        return percent % 100 == 0 ? "x" + (percent / 100) : "x" + String.format(java.util.Locale.ROOT, "%.2g", percent / 100.0);
+    }
+
+    static int turboPercent(Ini ini) {
+        try {
+            int v = Integer.parseInt(ini.get("turbo_speed").trim());
+            return v >= 10 && v <= 1000 ? v : 200;
+        } catch (RuntimeException e) {
+            return 200;
+        }
+    }
+
+    // The Turbo control follows the hotkey too
+    private final Runnable turboWatch = new Runnable() {
+        @Override public void run() {
+            if (pad != null) {
+                try {
+                    pad.setTurbo((nativeTurboState() & 1) != 0, turboLabel());
+                } catch (UnsatisfiedLinkError ignored) {
+                }
+            }
+            if (!isFinishing()) getWindow().getDecorView().postDelayed(this, 300);
+        }
+    };
+
     @Override
     public void touchPoint(int action, float x, float y, long timeNs, int width, int height) {
         try {
@@ -534,7 +577,8 @@ public final class GameActivity extends NativeActivity implements TouchPad.Host 
     // onActivityResult) ------------------------------------------------------------------------------------------------
 
     private static final int PICK_IMAGE = 41, EXPORT_LAYOUT = 42, IMPORT_LAYOUT = 43, IMPORT_DLL = 47, IMPORT_SHADERS = 48,
-            EXPORT_SHADERS = 49, SAVE_ZIP = 50, SAVE_FOLDER = 51, SAVE_OUT = 52, IMPORT_MOD = 53, IMPORT_CHEATS = 54;
+            EXPORT_SHADERS = 49, SAVE_ZIP = 50, SAVE_FOLDER = 51, SAVE_OUT = 52, IMPORT_MOD = 53, IMPORT_CHEATS = 54,
+            IMPORT_RESHADE_PACK = 55, IMPORT_RESHADE_PRESET = 56;
     private Controls.Ctl imageFor;      // the control a picked image goes to
     private Runnable afterPick;         // the menu or the editor's dialog, shown again
 
@@ -777,6 +821,56 @@ public final class GameActivity extends NativeActivity implements TouchPad.Host 
         }, "ModImport").start();
     }
 
+    // ---- Settings → Graphics → ReShade (ReShadeFiles) -------------------------------------------------------------------
+
+    void importReShadePack() {
+        start(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+                .putExtra(Intent.EXTRA_MIME_TYPES, new String[] {"application/zip", "application/x-zip-compressed",
+                        "application/octet-stream"}), IMPORT_RESHADE_PACK);
+    }
+
+    void importReShadePreset() {
+        start(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+                .putExtra(Intent.EXTRA_MIME_TYPES, new String[] {"text/plain", "application/octet-stream"}), IMPORT_RESHADE_PRESET);
+    }
+
+    private void reshadePicked(int request, Uri uri) {
+        File data = SettingsMenu.gameFolder(this);
+        if (uri == null || data == null) {
+            new SettingsMenu(this, controls).show();
+            return;
+        }
+        Toast.makeText(this, request == IMPORT_RESHADE_PACK ? "Adding the shader pack…" : "Adding the preset…",
+                Toast.LENGTH_SHORT).show();
+        new Thread(() -> {
+            String done;
+            String select = null;
+            try {
+                if (request == IMPORT_RESHADE_PACK) {
+                    done = "Shader pack added: " + ReShadeFiles.importPack(getContentResolver(), uri, data);
+                    select = ReShadeFiles.lastPreset;
+                } else {
+                    select = ReShadeFiles.importPreset(getContentResolver(), uri, data);
+                    done = "Preset added: " + select;
+                }
+                if (select != null) done += ". It's the preset in use now.";
+            } catch (java.io.IOException | RuntimeException e) {
+                done = "Couldn't add it: " + e.getMessage();
+            }
+            final String msg = done;
+            final String preset = select;
+            runOnUiThread(() -> {
+                if (preset != null) {
+                    Ini ini = new Ini(data);
+                    ini.set("reshade_preset", preset);
+                    ini.set("reshade", "1");
+                }
+                SettingsMenu.reshadeMessage = msg;
+                if (!isFinishing()) new SettingsMenu(this, controls).show();
+            });
+        }, "ReShadeImport").start();
+    }
+
     static File losslessDll(android.content.Context context) {
         return new File(context.getFilesDir(), "Lossless.dll");
     }
@@ -842,6 +936,8 @@ public final class GameActivity extends NativeActivity implements TouchPad.Host 
             dllPicked(uri);
         } else if (request == IMPORT_MOD || request == IMPORT_CHEATS) {
             modPicked(request, uri);
+        } else if (request == IMPORT_RESHADE_PACK || request == IMPORT_RESHADE_PRESET) {
+            reshadePicked(request, uri);
         } else if (request == SAVE_ZIP || request == SAVE_FOLDER) {
             savePicked(request, uri);
         } else if (request == SAVE_OUT) {

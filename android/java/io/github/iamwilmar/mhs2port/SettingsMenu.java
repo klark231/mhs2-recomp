@@ -496,6 +496,7 @@ final class SettingsMenu {
                         + "default; 4x is a little lighter; off is the console's look. For new textures: reopen the game to see "
                         + "it everywhere.", "各向异性过滤让倾斜视角下的地面和墙面纹理保持清晰。16x 为默认；4x 略轻；关闭为主机原画面。对新加载的纹理生效，重启游戏后全部生效。"),
                 new String[] {"16x", "4x", tr("Off", "关")}, new String[] {null, "af_4x", "sin_af"});
+        buildReShade();
         if (gpu == null) gpu = GpuInfo.read(folder);
         header(tr("Detail", "细节"));
         final String[] distances = {"lod_25", "lod_50", "lod_75", null, "lod_150", "lod_200"};
@@ -911,6 +912,190 @@ final class SettingsMenu {
                         ShaderPack.remove(folder);
                         build();
                     });
+        buildGameSpeed();
+    }
+
+    // Turbo: the game itself runs faster (runtime nnsdk/game_speed.cpp), not the port
+    private void buildGameSpeed() {
+        header(tr("Turbo", "加速"));
+        note(tr("The touch controls' Turbo button runs the game itself faster (battles, walking, animations, cutscenes) "
+                        + "while it's held. Like any button, Touch controls → Edit layout moves it, hides it, changes its look "
+                        + "or makes it tap to hold (a tap turns turbo on, the next off). Turbo is off when the game starts.",
+                "触屏的加速按钮按住时让游戏本身加速（战斗、移动、动画、过场）。与其他按键一样，可在「触控 → 编辑布局」中移动、隐藏、修改外观，或设为点按锁定（点一次开启，再点一次关闭）。游戏启动时加速为关闭。"));
+        final int[] speeds = {150, 200, 250, 300, 350, 400};
+        final String[] names = {"x1.5", "x2", "x2.5", "x3", "x3.5", "x4"};
+        choice(tr("Turbo speed", "加速倍数"),
+                tr("How fast the game runs with turbo on. Very high speeds can make things timed to frames misbehave. "
+                        + "Applies at once.", "加速开启时的游戏速度。速度过高可能使按帧计时的内容出错。立即生效。"),
+                names, () -> {
+                    int t = GameActivity.turboPercent(ini);
+                    for (int i = 0; i < speeds.length; i++)
+                        if (speeds[i] == t) return i;
+                    return 1;
+                }, v -> ini.set("turbo_speed", speeds[v] == 200 ? null : Integer.toString(speeds[v])));
+        int[] keys = turboHotkey();
+        action(tr("Turbo controller hotkey: ", "加速手柄快捷键：") + hotkeyName(keys),
+                tr("Buttons pressed together on the controller turn turbo on and off; that press doesn't reach the game. "
+                        + "None until you set one.", "在手柄上同时按下这些按键即可开关加速，这次按下不会传给游戏。默认未设置。"),
+                this::captureHotkey);
+        if (keys.length > 0)
+            action(tr("Clear the turbo hotkey", "清除加速快捷键"), tr("No controller hotkey for turbo.", "取消加速的手柄快捷键。"),
+                    () -> {
+                        ini.set(TURBO_HOTKEY, null);
+                        build();
+                    });
+    }
+
+    static final String TURBO_HOTKEY = "turbo_hotkey";  // mhs2.ini: Android key codes joined by "+" (runtime android_main.cpp)
+
+    private int[] turboHotkey() {
+        String v = ini.get(TURBO_HOTKEY);
+        if (v == null) return new int[0];
+        java.util.List<Integer> keys = new java.util.ArrayList<>();
+        for (String part : v.split("\\+")) {
+            try {
+                int k = Integer.parseInt(part.trim());
+                if (k > 0) keys.add(k);
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        int[] out = new int[keys.size()];
+        for (int i = 0; i < out.length; i++) out[i] = keys.get(i);
+        return out;
+    }
+
+    private String hotkeyName(int[] keys) {
+        if (keys.length == 0) return tr("none", "无");
+        StringBuilder b = new StringBuilder();
+        for (int k : keys) b.append(b.length() > 0 ? " + " : "").append(Controls.keyName(k));
+        return b.toString();
+    }
+
+    // Waits for one to three controller buttons held together; the chord is taken when they're all let go
+    private void captureHotkey() {
+        final Dialog d = new Dialog(activity);
+        d.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout box = new LinearLayout(activity);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(16), dp(12), dp(16), dp(14));
+        box.setBackground(plate(PANEL, 2, 0));
+        TextView title = text(tr("Turbo hotkey", "加速快捷键"), 20, GOLD, true);
+        title.setTypeface(Typeface.create(Typeface.SERIF, Typeface.BOLD));
+        box.addView(title);
+        box.addView(rule(RED, 2));
+        box.addView(rule(GREEN, 1));
+        TextView ask = text(tr("Hold up to three controller buttons together, then let go.", "在手柄上同时按住最多三个按键，然后松开。"),
+                16, CREAM, false);
+        ask.setPadding(0, dp(12), 0, dp(4));
+        box.addView(ask);
+        TextView now = text(tr("Now: ", "当前：") + hotkeyName(turboHotkey()), 14, DIM, false);
+        box.addView(now);
+
+        final java.util.List<Integer> chord = new java.util.ArrayList<>();
+        final java.util.Set<Integer> down = new java.util.HashSet<>();
+        final boolean[] done = {false};
+        d.setOnKeyListener((dialog, keyCode, ev) -> {
+            boolean pad = (ev.getSource() & (InputDevice.SOURCE_GAMEPAD | InputDevice.SOURCE_JOYSTICK
+                    | InputDevice.SOURCE_DPAD)) != 0 && ev.getDevice() != null && !ev.getDevice().isVirtual();
+            if (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) return false;
+            if (!pad) return keyCode != KeyEvent.KEYCODE_BACK;
+            if (ev.getAction() == KeyEvent.ACTION_DOWN && ev.getRepeatCount() == 0) {
+                down.add(keyCode);
+                if (!chord.contains(keyCode) && chord.size() < 3) chord.add(keyCode);
+                int[] keys = new int[chord.size()];
+                for (int i = 0; i < keys.length; i++) keys[i] = chord.get(i);
+                now.setText(hotkeyName(keys));
+            } else if (ev.getAction() == KeyEvent.ACTION_UP) {
+                down.remove(keyCode);
+                if (down.isEmpty() && !chord.isEmpty() && !done[0]) {
+                    done[0] = true;
+                    StringBuilder v = new StringBuilder();
+                    for (int k : chord) v.append(v.length() > 0 ? "+" : "").append(k);
+                    ini.set(TURBO_HOTKEY, v.toString());
+                    d.dismiss();
+                    changed();
+                    build();
+                }
+            }
+            return true;
+        });
+        TextView cancel = text(tr("Cancel", "取消"), 16, GOLD, false);
+        cancel.setPadding(0, dp(14), 0, 0);
+        cancel.setOnClickListener(v -> d.dismiss());
+        box.addView(cancel);
+        d.setContentView(box);
+        Window w = d.getWindow();
+        if (w != null) w.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(0));
+        d.show();
+        box.requestFocus();
+    }
+
+    // ---- ReShade (ReShadeFiles; runtime nvn/reshade) ------------------------------------------------------------------
+
+    static String reshadeMessage;  // what the last import said (the menu comes back with it)
+
+    private void buildReShade() {
+        header("ReShade");
+        if (folder == null) {
+            note(tr("Pick the game folder first.", "请先选择游戏目录。"));
+            return;
+        }
+        if (reshadeMessage != null) {
+            note(reshadeMessage);
+            reshadeMessage = null;
+        }
+        final java.util.List<String> presets = ReShadeFiles.presetNames(folder);
+        final java.util.List<String> packs = ReShadeFiles.packs(folder);
+        appToggle(tr("ReShade", "ReShade"),
+                tr("Runs a ReShade preset's effects (.fx) over the picture, before the picture filter, on frame generation's "
+                        + "frames too. Import the preset's shader packs (.zip, as they come) and the preset (.ini) below. "
+                        + "No depth buffer here: effects that need it (ambient occlusion, depth of field) do nothing or look "
+                        + "wrong. Heavy effects cost a lot of GPU on a phone. Applies at once (the first frame after a change "
+                        + "compiles the effects: a short pause).",
+                        "在画面上运行 ReShade 预设的效果（.fx），在画面滤镜之前，补帧画面同样生效。请在下方导入预设所需的着色器包（原样的 .zip）和预设（.ini）。"
+                        + "此处没有深度缓冲：需要深度的效果（环境光遮蔽、景深）无效或显示异常。重型效果在手机上很耗 GPU。立即生效（更改后的第一帧会编译效果，短暂停顿）。"),
+                () -> ini.on("reshade"), v -> ini.set("reshade", v ? "1" : null));
+        if (!presets.isEmpty()) {
+            final String[] names = presets.toArray(new String[0]);
+            choice(tr("Preset", "预设"), tr("Which preset runs.", "运行哪个预设。"), names, () -> {
+                int i = presets.indexOf(ini.get("reshade_preset"));
+                return Math.max(i, 0);
+            }, v -> ini.set("reshade_preset", names[v]));
+        }
+        String status = ReShadeFiles.status(folder);
+        note(tr("Shader packs: ", "着色器包：") + (packs.isEmpty() ? tr("none", "无") : String.join(", ", packs))
+                + (status != null && ini.on("reshade") ? "\n" + tr("Last run: ", "上次运行：") + status : ""));
+        action(tr("Add a shader pack (.zip)", "添加着色器包（.zip）"),
+                tr("A ReShade shader pack as a .zip, kept as it is (its .fx, .fxh and textures). A single preset at the "
+                        + "zip's root is added and chosen too.", "ReShade 着色器包 .zip，按原样保存（.fx、.fxh 与贴图）。若 zip 根目录只有一个预设，也会一并添加并选用。"),
+                () -> {
+                    dialog.dismiss();
+                    activity.importReShadePack();
+                });
+        action(tr("Add a preset (.ini)", "添加预设（.ini）"),
+                tr("A ReShade preset: which effects run, in which order, with which values. Its effects come from the "
+                        + "shader packs, found by name.", "ReShade 预设：运行哪些效果、顺序和参数。效果按名称从着色器包中查找。"),
+                () -> {
+                    dialog.dismiss();
+                    activity.importReShadePreset();
+                });
+        if (!packs.isEmpty()) {
+            final String[] names = packs.toArray(new String[0]);
+            action(tr("Remove a shader pack", "移除着色器包"), tr("Deletes a pack from the library.", "从库中删除一个着色器包。"),
+                    () -> dropDown(tr("Remove a shader pack", "移除着色器包"), names, -1, i -> {
+                        ReShadeFiles.deletePack(folder, names[i]);
+                        build();
+                    }));
+        }
+        if (!presets.isEmpty()) {
+            final String[] names = presets.toArray(new String[0]);
+            action(tr("Remove a preset", "移除预设"), tr("Deletes a preset.", "删除一个预设。"),
+                    () -> dropDown(tr("Remove a preset", "移除预设"), names, -1, i -> {
+                        ReShadeFiles.deletePreset(folder, names[i]);
+                        if (names[i].equals(ini.get("reshade_preset"))) ini.set("reshade_preset", null);
+                        build();
+                    }));
+        }
     }
 
     // ---- Mods & cheats (ModFiles; runtime fs.cpp's mod layer and cheats.cpp; as the MH Rise port's) --------------------
@@ -1540,14 +1725,14 @@ final class SettingsMenu {
         box.addView(alpha);
 
         final boolean button = Controls.isButton(c), stick = Controls.isStick(c),
-                menu = c == Controls.Ctl.MENU || c == Controls.Ctl.MOD;
+                menu = c == Controls.Ctl.MENU || c == Controls.Ctl.MOD || c == Controls.Ctl.TURBO;
         if (c != Controls.Ctl.DPAD)
             box.addView(pickRow(tr("Shape", "形状"), chinese ? new String[]{"默认", "圆形", "圆角方形", "方形"} : Controls.SHAPES, () -> cfg.shape[k], v -> cfg.shape[k] = v,
                     stick ? tr("The stick's base. Its own: the usual circle.", "摇杆底座的形状。默认使用圆形。")
                           : tr("Its own: the usual look (a combo of one button looks like that button).", "默认使用原有外观，单键组合与对应的按键外观一致。")));
         if (button || menu)
             box.addView(pickRow(tr("Icon", "图标"), chinese ? new String[]{"无（文字）", "上箭头", "下箭头", "左箭头", "右箭头", "星形", "菱形", "盾牌", "刀刃", "准星", "短横线"} : Controls.ICONS, () -> cfg.icon[k], v -> cfg.icon[k] = v,
-                    menu ? (c == Controls.Ctl.MOD ? tr("An icon instead of MOD.", "用图标替换 MOD 文字。") : tr("An icon instead of the gear.", "用图标替换齿轮。")) : tr("An icon instead of the button's letters.", "用图标替换按键文字。")));
+                    menu ? (c == Controls.Ctl.MOD ? tr("An icon instead of MOD.", "用图标替换 MOD 文字。") : c == Controls.Ctl.TURBO ? tr("An icon instead of ▶▶ and the speed.", "用图标替换 ▶▶ 和速度。") : tr("An icon instead of the gear.", "用图标替换齿轮。")) : tr("An icon instead of the button's letters.", "用图标替换按键文字。")));
         final TextView edgeValue = text("", 16, GOLD, false);
         Runnable showEdge = () -> edgeValue.setText(cfg.outline[k] == 0 ? tr("None", "无") : cfg.outline[k] + " %");
         showEdge.run();
@@ -1609,7 +1794,7 @@ final class SettingsMenu {
                       : tr("Cut to the control: the picture fills its shape, with its edge. The picture's own: only the "
                         + "picture, in its proportions, and only where it's drawn takes touches (a see-through "
                         + "background doesn't).", "裁成按键形状会填满控件并保留边框。按原图比例显示时，只有非透明部分响应触控。")));
-        if (button) {
+        if (button || c == Controls.Ctl.TURBO) {
             box.addView(pickRow(tr("Tap to hold", "点按锁定"), new String[] {tr("Off", "关"), tr("On", "开")}, () -> cfg.hold[k] ? 1 : 0, v -> cfg.hold[k] = v != 0,
                     tr("On: a tap presses it and keeps it pressed until the next tap (a small diamond shows it).", "点按一次保持按下，再点一次松开。小菱形表示已锁定。")));
             if (c.combo()) {
@@ -1620,7 +1805,7 @@ final class SettingsMenu {
                     editCombo(c.comboIndex());
                 });
                 box.addView(r);
-            } else {
+            } else if (c != Controls.Ctl.TURBO) {
                 LinearLayout r = rowView(tr("Copy as a new button", "复制为新按键"), text("›", 16, GOLD, false),
                         tr("Adds another ", "添加一个新的 ") + Controls.label(c) + tr(" button, for the touch screen only.", "按键，仅用于触屏。"));
                 r.setOnClickListener(v -> {

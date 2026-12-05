@@ -44,6 +44,7 @@
 #include "nnsdk/os.h"
 #include "nnsdk/watch.h"
 #include "nnsdk/nvn/filters.h"
+#include "nnsdk/nvn/reshade/reshade.h"
 #include "nnsdk/nvn/fsr.h"
 #include "nnsdk/nvn/hud.h"
 #include "nnsdk/nvn/lsfg/framegen.h"
@@ -17336,7 +17337,13 @@ bool Executor::blit(Texture& presented, const VkRect2D& crop, VkImage dst, VkFor
     // values, as the presets expect, and its copy then goes out as it is).
     VkImage src_image = t.image;
     VkImageView src_view = view(t, present_view, false);
-    if (filters::apply(cmd, src_view, raw_info ? raw_info->vk : t.vk_format, size, src_image, src_view)) raw_info = nullptr;
+    // Graphics → ReShade (reshade/reshade.h), before the picture filter: its copy is the same kind of picture
+    VkFormat picture_format = raw_info ? raw_info->vk : t.vk_format;
+    if (reshade::apply(cmd, src_view, picture_format, size, src_image, src_view)) {
+        raw_info = nullptr;
+        picture_format = VK_FORMAT_R8G8B8A8_UNORM;
+    }
+    if (filters::apply(cmd, src_view, picture_format, size, src_image, src_view)) raw_info = nullptr;
     if (fsr_ok && !same_size && x0 == 0 && y0 == 0 && fsr::record(cmd, src_view, size, viewport, dst, format, out, easu, at))
         return true;
     if (raw_info && fsr::blit_encoded(cmd, t.image, raw_info->vk, size, VkRect2D{{x0, y0}, viewport}, dst, out, at)) return true;

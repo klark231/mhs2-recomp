@@ -20,6 +20,7 @@
 
 #include "nnsdk/nvn/lsfg/framegen.h"
 #include "nnsdk/nvn/filters.h"
+#include "nnsdk/nvn/reshade/reshade.h"
 
 #include <pthread.h>
 #include <unistd.h>
@@ -640,7 +641,10 @@ bool FrameGen::record_blit(VkCommandBuffer blit, const Window& w, uint32_t image
     // filtered real ones, and the picture flickered at the game's frame rate
     VkImage src = out.image;
     VkImageView src_view = out.view;
-    filters::apply_generated(blit, out.view, out.view_format ? out.view_format : out.format, out.extent, src, src_view);
+    VkFormat picture_format = out.view_format ? out.view_format : out.format;
+    if (reshade::apply_generated(blit, out.view, picture_format, out.extent, src, src_view))
+        picture_format = VK_FORMAT_R8G8B8A8_UNORM;
+    filters::apply_generated(blit, src_view, picture_format, out.extent, src, src_view);
     if (!fsr::record(blit, src_view, out.extent, out.extent, w.images[image], w.format, rect, true, at)) {
         VkImageBlit region{};
         region.srcSubresource = region.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
