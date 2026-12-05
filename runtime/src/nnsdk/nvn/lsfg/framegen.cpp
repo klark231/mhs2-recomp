@@ -757,8 +757,10 @@ void FrameGen::present(Window& w, Texture* t) {
     // one would show the generated one for a quarter of the time)
     spacing_ns_ = !target ? 16666667
                           : vblank * (vk()->display_timing ? std::max(1, vblanks / std::max(m, 1)) : 1);
+    // (MH Stories 2 presents with interval 1 and the port's limiter keeps it at 30: the pace is the limiter's period,
+    // whatever interval the game asks for. With interval 2 required nothing was ever generated here.)
     const bool pace_ok = target ? m >= 2 && ema_ >= kTooFastMs * 0.6
-                                : w.present_interval == 2 && ema_ >= kTooFastMs && frame_period_ns() >= 32'000'000;
+                                : ema_ >= kTooFastMs && frame_period_ns() >= 32'000'000;
     if (pace_ok == pace_logged_) {
         pace_logged_ = !pace_ok;
         if (!pace_ok)

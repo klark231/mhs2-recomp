@@ -435,12 +435,11 @@ final class SettingsMenu {
         header(tr("Detail", "细节"));
         final String[] distances = {"lod_25", "lod_50", "lod_75", null, "lod_150", "lod_200"};
         choice(tr("Render distance", "渲染距离"),
-                tr("How far from the camera models keep their full detail before the game swaps in its simpler versions "
-                        + "(monsters, people, buildings, rocks, trees), as a share of the game's own distances. This game has no "
-                        + "other draw distance: models come with the area and are only hidden off screen, so this is where "
-                        + "distant things change. Lower is lighter for weak phones; above 100 % costs GPU in open areas. Takes "
-                        + "effect on the next start.",
-                        "模型在距离镜头多远时仍保持完整细节（怪物、人物、建筑、岩石、树木），以游戏原始距离的百分比表示。本作没有其他绘制距离：模型随区域加载，只在画面外时隐藏，远处物体的变化就发生在这里。降低可减轻弱机负担；高于 100% 在开阔区域会增加 GPU 负担。下次启动生效。"),
+                tr("How far away things appear, as a share of the game's own distances: field objects, monsters and "
+                        + "gathering spots (the game fades them in at about 1 100 units away), people (about 300), and where models switch "
+                        + "to their simpler versions. Lower is lighter for weak phones; above 100 % draws more in open areas. "
+                        + "Takes effect on the next start.",
+                        "物体出现的距离，以游戏原始距离的百分比表示：野外物体、怪物和采集点（约 1100 单位处淡入）、人物（约 300），以及模型切换为简化版本的距离。降低可减轻弱机负担；高于 100% 在开阔区域会绘制更多物体。下次启动生效。"),
                 new String[] {"25 %", "50 %", "75 %", tr("100 % (default)", "100%（默认）"), "150 %", "200 %"}, () -> {
                     for (int i = 0; i < distances.length; i++)
                         if (distances[i] != null && has(distances[i])) return i;
@@ -645,8 +644,7 @@ final class SettingsMenu {
         note(tr("Made-up frames between the game's, for smoother motion; the game itself keeps its pace. The built-in "
                 + "generator needs nothing; Lossless Scaling's needs your own Lossless.dll, from the Lossless Scaling you own "
                 + "on Steam.", "在游戏帧之间生成画面，让动作更流畅，游戏本身速度不变。内置算法无需任何文件；Lossless Scaling 算法需要你自己在 Steam 上购买的 Lossless Scaling 中的 Lossless.dll。"));
-        File dll = GameActivity.losslessDll(folder);
-        final boolean lossless = (dll != null && dll.isFile()) || new File("/storage/emulated/0/Download/Lossless.dll").isFile();
+        final boolean lossless = GameActivity.hasLosslessDll(activity, folder);
         flag(tr("Frame generation", "帧生成"),
                 tr("On: made-up frames between the game's. Best with 30 fps and a 60 Hz or faster screen. Applies within a "
                         + "second.", "开启后在游戏帧之间插入生成帧。最适合 30 帧配合 60 Hz 或更高刷新率的屏幕。一秒内生效。"),
@@ -688,15 +686,13 @@ final class SettingsMenu {
                         + "Off: always on, even if the game slows down.", "GPU 无法同时承担游戏和帧生成时，帧生成会暂时让开，随后重试。关闭：始终开启，即使游戏变慢。"),
                 "lsfg_sin_guarda", true);
         header("Lossless Scaling");
-        boolean present = dll != null && dll.isFile();
-        boolean download = new File("/storage/emulated/0/Download/Lossless.dll").isFile();
-        note(present ? tr("Lossless.dll: in the data folder.", "Lossless.dll：已在数据文件夹中。")
-                     : download ? tr("Lossless.dll: found in Download.", "Lossless.dll：已在 Download 中找到。")
+        note(GameActivity.losslessDll(activity).isFile() ? tr("Lossless.dll: imported.", "Lossless.dll：已导入。")
+                     : lossless ? tr("Lossless.dll: found in Download or the data folder.", "Lossless.dll：已在 Download 或数据文件夹中找到。")
                                 : tr("Lossless.dll: not found. The built-in generator is used.", "Lossless.dll：未找到，使用内置算法。"));
         action(tr("Import Lossless.dll", "导入 Lossless.dll"),
-                tr("Copies the DLL into the data folder (lsfg/Lossless.dll). Only its shaders are read; it never runs. "
-                        + "Lossless.dll in your Download folder works too. Restart the game after importing.",
-                        "将 DLL 复制到数据文件夹（lsfg/Lossless.dll）。只读取其中的着色器，不会运行它。放在 Download 文件夹中的 Lossless.dll 也可以使用。导入后请重启游戏。"), () -> {
+                tr("Copies the DLL into the app's own storage. Only its shaders are read; it never runs. Lossless.dll in "
+                        + "your Download folder works too. Restart the game after importing.",
+                        "将 DLL 复制到应用自身的存储空间。只读取其中的着色器，不会运行它。放在 Download 文件夹中的 Lossless.dll 也可以使用。导入后请重启游戏。"), () -> {
                     dialog.dismiss();
                     activity.importLosslessDll();
                 });

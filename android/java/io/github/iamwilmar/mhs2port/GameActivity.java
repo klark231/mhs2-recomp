@@ -525,8 +525,8 @@ public final class GameActivity extends NativeActivity implements TouchPad.Host 
                         "application/octet-stream"}), IMPORT_LAYOUT);
     }
 
-    // Settings → Frame generation: the player's own Lossless.dll (Lossless Scaling), copied to <data>/lsfg/Lossless.dll,
-    // where the runtime looks for it (nvn/lsfg/dll.cpp)
+    // Settings → Frame generation: the player's own Lossless.dll (Lossless Scaling), copied to the app's internal storage,
+    // where the runtime looks for it first (nvn/lsfg/dll.cpp)
     void importLosslessDll() {
         start(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), IMPORT_DLL);
     }
@@ -564,14 +564,22 @@ public final class GameActivity extends NativeActivity implements TouchPad.Host 
         }, "ShaderPack").start();
     }
 
-    static File losslessDll(File data) {
-        return data != null ? new File(new File(data, "lsfg"), "Lossless.dll") : null;
+    // The app's own copy, in its internal storage (NIER_INTERNO: the runtime looks there first, nvn/lsfg/dll.cpp). The data
+    // folder sits in shared storage, where the app can't always make folders ("can't make .../Download/...").
+    static File losslessDll(android.content.Context context) {
+        return new File(context.getFilesDir(), "Lossless.dll");
+    }
+
+    // Any copy the runtime would find: the app's own, <data>/lsfg/Lossless.dll, or one in Download
+    static boolean hasLosslessDll(android.content.Context context, File data) {
+        return losslessDll(context).isFile() || (data != null && new File(new File(data, "lsfg"), "Lossless.dll").isFile())
+                || new File("/storage/emulated/0/Download/Lossless.dll").isFile()
+                || new File("/storage/emulated/0/Download/lsfg-vk.dll").isFile();
     }
 
     private void dllPicked(Uri uri) {
-        File data = SettingsMenu.gameFolder(this);
-        File target = losslessDll(data);
-        if (uri == null || target == null) {
+        File target = losslessDll(this);
+        if (uri == null) {
             new SettingsMenu(this, controls).show();
             return;
         }

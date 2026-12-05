@@ -21,6 +21,18 @@
 // rewritten without branches between the two comparisons, which frees room for the division (its "fixed LOD type"
 // return keeps its value: the tbz goes straight to the ret).
 
+// The pop-in itself is elsewhere: sFieldObjectManager (properties registered at main+0x248bc0) fades the field's objects
+// in and out by distance, mAlphaFadeDistMin / Max at +0x119b0 / +0x119b4 with their squares at +0x119b8 / +0x119bc, and
+// the people's, mNpcAlphaFadeDistMin / Max, at +0x119c0 / +0x119c4 (squares +0x119c8 / +0x119cc). Past Max a thing isn't
+// drawn. They're set once, as the manager starts (main+0x2444e0): the objects' from two-entry tables by field mode (1080 to
+// 1200, or 200 to 350), the people's as immediates (300 to 310, squares 90000 and 96100). So the same share scales them:
+//
+//   main+0x244524 (mov w8, #0x19b0, right after the four table loads into s0..s3) branches to a stub in the patch area
+//       fmov s4, #share / fmul s5, s4, s4 / fmul s0, s2 by s4 (min, max) / fmul s1, s3 by s5 (their squares)
+//       mov w8, #0x19b0 / b back
+//   and the people's immediates are rewritten (the distances rounded to the 16 bits the movz/movk carry; their squares
+//   exact).
+
 #include "loader/model_detail.h"
 
 #include <cmath>
@@ -76,6 +88,69 @@ bool fmov_imm8(float value, uint32_t* imm8) {
 }
 
 constexpr uint32_t fmov_s(unsigned rd, uint32_t imm8) { return 0x1E201000u | imm8 << 13 | rd; }
+constexpr uint32_t fmul_s(unsigned rd, unsigned rn, unsigned rm) { return 0x1E200800u | rm << 16 | rn << 5 | rd; }
+constexpr uint32_t with_imm16(uint32_t op, uint32_t imm) { return (op & ~(0xFFFFu << 5)) | (imm & 0xFFFF) << 5; }
+
+uint32_t float_bits(float f) {
+    uint32_t b;
+    memcpy(&b, &f, sizeof b);
+    return b;
+}
+
+// sFieldObjectManager's fade distances (see the top)
+constexpr uint32_t kFadeSite = 0x244524;            // mov w8, #0x19b0
+constexpr uint32_t kFadeSiteWord = 0x52833608;
+constexpr uint32_t kNpcPair = 0x244538, kNpcPairHigh = 0x244554;  // movz x9, #0x4396, lsl 16 / movk x9, #0x439b, lsl 48
+constexpr uint32_t kNpcSquares[4] = {0x244568, 0x24456c, 0x244578, 0x24457c};  // movz/movk x9: 90000 | 96100 << 32
+constexpr uint32_t kNpcWords[6] = {0xD2A872C9, 0xF2E87369, 0xD2990009, 0xF2A8F5E9, 0xF2D64009, 0xF2E8F769};
+// The stub's place: below the 4 KB run.cpp's game_patches keeps before the probe area (Disco Elysium's)
+constexpr size_t kStubBack = Module::kProbeAreaSize + 8192;
+
+uint32_t branch(const void* from, const void* to) {
+    const intptr_t delta = (reinterpret_cast<intptr_t>(to) - reinterpret_cast<intptr_t>(from)) / 4;
+    return 0x14000000u | (static_cast<uint32_t>(delta) & 0x3FFFFFF);
+}
+
+bool scale_fades(Module& main, uint32_t* text, size_t words, float share, uint32_t imm8) {
+    const uint32_t addrs[6] = {kNpcPair, kNpcPairHigh, kNpcSquares[0], kNpcSquares[1], kNpcSquares[2], kNpcSquares[3]};
+    if (kFadeSite / 4 >= words || text[kFadeSite / 4] != kFadeSiteWord) return false;
+    for (int i = 0; i < 6; i++) {
+        if (addrs[i] / 4 >= words || text[addrs[i] / 4] != kNpcWords[i]) return false;
+    }
+    uint32_t* stub = reinterpret_cast<uint32_t*>(main.patch_area + Module::kPatchAreaSize - kStubBack);
+    uint32_t* site = &text[kFadeSite / 4];
+    stub[0] = fmov_s(4, imm8);      // fmov s4, #share
+    stub[1] = fmul_s(5, 4, 4);      // fmul s5, s4, s4
+    stub[2] = fmul_s(0, 0, 4);      // fmul s0, s0, s4   (min)
+    stub[3] = fmul_s(2, 2, 4);      // fmul s2, s2, s4   (max)
+    stub[4] = fmul_s(1, 1, 5);      // fmul s1, s1, s5   (min squared)
+    stub[5] = fmul_s(3, 3, 5);      // fmul s3, s3, s5   (max squared)
+    stub[6] = kFadeSiteWord;        // mov  w8, #0x19b0
+    stub[7] = branch(&stub[7], site + 1);
+    *site = branch(site, stub);
+    // The people's: 300 and 310 scaled, to the 16 high bits each movz/movk carries (the low ones are zero), and the
+    // squares of those exact values
+    auto rounded = [](float f) {
+        const uint32_t b = float_bits(f);
+        const uint32_t hi = (b + 0x8000u) >> 16;
+        return hi;
+    };
+    const uint32_t min_hi = rounded(300.0f * share), max_hi = rounded(310.0f * share);
+    float min_v, max_v;
+    const uint32_t min_b = min_hi << 16, max_b = max_hi << 16;
+    memcpy(&min_v, &min_b, sizeof min_v);
+    memcpy(&max_v, &max_b, sizeof max_v);
+    const uint32_t sq_lo = float_bits(min_v * min_v), sq_hi = float_bits(max_v * max_v);
+    text[kNpcPair / 4] = with_imm16(kNpcWords[0], min_hi);
+    text[kNpcPairHigh / 4] = with_imm16(kNpcWords[1], max_hi);
+    text[kNpcSquares[0] / 4] = with_imm16(kNpcWords[2], sq_lo & 0xFFFF);
+    text[kNpcSquares[1] / 4] = with_imm16(kNpcWords[3], sq_lo >> 16);
+    text[kNpcSquares[2] / 4] = with_imm16(kNpcWords[4], sq_hi & 0xFFFF);
+    text[kNpcSquares[3] / 4] = with_imm16(kNpcWords[5], sq_hi >> 16);
+    printf("[detail] field objects fade at %.0f %% (1080-1200 -> %.0f-%.0f), people at %.0f-%.0f\n", share * 100,
+           1080 * share, 1200 * share, min_v, max_v);
+    return true;
+}
 constexpr uint32_t fdiv_s(unsigned rd, unsigned rn, unsigned rm) { return 0x1E201800u | rm << 16 | rn << 5 | rd; }
 
 // The share of the game's distances (Settings → Graphics → Render distance, as the MH Rise port's)
@@ -97,6 +172,10 @@ void configure(Module& main) {
     if (!fmov_imm8(share, &imm8)) return;
     auto* text = reinterpret_cast<uint32_t*>(main.addr(main.seg_off[0]));
     const size_t words = main.seg_size[0] / 4;
+
+    // The fade distances (what decides where things appear), on their own: checked and patched apart from the LODs
+    if (!scale_fades(main, text, words, share, imm8))
+        printf("[detail] main+%#x isn't the known field fade setup: fade distances unchanged\n", kFadeSite);
 
     // All of them checked first: another version of the game, nothing touched
     for (uint32_t site : kSites) {
