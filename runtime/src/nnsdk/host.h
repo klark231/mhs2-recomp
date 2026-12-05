@@ -72,6 +72,10 @@ struct NnsdkHost {
     // busca sus exports. nullptr / 0 si falla.
     void* (*load_nro)(const void* image, size_t size);
     uint64_t (*nro_symbol)(const void* module, const char* name);
+    // For the cheats (cheats.cpp): main's code segment (what's executable, from main_base) and its build ID, the first
+    // 32 bytes of the NSO header's module ID (cheat files are named after the first 8, in hex)
+    size_t main_text_size;
+    uint8_t main_build_id[32];
 };
 
 extern "C" void nnsdk_attach(const NnsdkHost* host);

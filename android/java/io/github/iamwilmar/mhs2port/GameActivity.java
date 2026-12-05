@@ -130,6 +130,7 @@ public final class GameActivity extends NativeActivity implements TouchPad.Host 
         pad.setRedrawFps(touchFps());
         // The game's window has to be there to hang the panel on: after the first pass through the queue.
         getWindow().getDecorView().post(this::showPad);
+        showSaveMessage();
     }
 
     private static final String[] EXIT_REASONS = {"unknown", "the game closed itself", "killed by a signal",
@@ -504,7 +505,7 @@ public final class GameActivity extends NativeActivity implements TouchPad.Host 
     // onActivityResult) ------------------------------------------------------------------------------------------------
 
     private static final int PICK_IMAGE = 41, EXPORT_LAYOUT = 42, IMPORT_LAYOUT = 43, IMPORT_DLL = 47, IMPORT_SHADERS = 48,
-            EXPORT_SHADERS = 49;
+            EXPORT_SHADERS = 49, SAVE_ZIP = 50, SAVE_FOLDER = 51, SAVE_OUT = 52, IMPORT_MOD = 53, IMPORT_CHEATS = 54;
     private Controls.Ctl imageFor;      // the control a picked image goes to
     private Runnable afterPick;         // the menu or the editor's dialog, shown again
 
@@ -566,6 +567,187 @@ public final class GameActivity extends NativeActivity implements TouchPad.Host 
 
     // The app's own copy, in its internal storage (NIER_INTERNO: the runtime looks there first, nvn/lsfg/dll.cpp). The data
     // folder sits in shared storage, where the app can't always make folders ("can't make .../Download/...").
+    // ---- Settings → Saves (SaveFiles): pick a zip or a folder, or where an exported zip goes ----------------------------
+
+    private SaveFiles.Zip outgoing;  // a zip made, waiting for the picker to say where it goes
+
+    void pickSave(boolean folder) {
+        if (folder) start(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), SAVE_FOLDER);
+        else start(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+                .putExtra(Intent.EXTRA_MIME_TYPES, new String[] {"application/zip", "application/x-zip-compressed",
+                        "application/octet-stream"}), SAVE_ZIP);
+    }
+
+    // steam: each slot encrypted for the Steam ID in mhs2.ini, asked for the first time (and kept)
+    void exportSave(boolean steam) {
+        File data = SettingsMenu.gameFolder(this);
+        if (data == null) return;
+        long id = steam ? SteamSave.parseSteamId(String.valueOf(new Ini(data).get(SaveFiles.STEAM_ID))) : 0;
+        if (steam && id == 0) {
+            askSteamId(data, "");
+            return;
+        }
+        Toast.makeText(this, steam ? "Encrypting for Steam…" : "Packing…", Toast.LENGTH_SHORT).show();
+        final long steamId = id;
+        new Thread(() -> {
+            try {
+                SaveFiles.Zip z = steam ? SaveFiles.exportSteam(data, steamId) : SaveFiles.exportSwitch(data);
+                runOnUiThread(() -> saveZip(z));
+            } catch (java.io.IOException | RuntimeException e) {
+                saveDone("Couldn't export it: " + e.getMessage());
+            }
+        }, "SaveExport").start();
+    }
+
+    void askSteamId(File data, String error) {
+        Ini ini = new Ini(data);
+        String now = ini.get(SaveFiles.STEAM_ID);
+        new TextPrompt(this).show("Steam ID to encrypt for", "17 digits, starting with 7656", now != null ? now : "", error, 0, 24,
+                false, false, text -> {
+                    if (text == null) {
+                        saveDone(null);
+                        return;
+                    }
+                    long id = SteamSave.parseSteamId(text);
+                    if (id == 0) {
+                        askSteamId(data, "That isn't a Steam ID. It's the 17-digit number on your Steam profile's page "
+                                + "(steamid.io finds it from the profile's link).");
+                        return;
+                    }
+                    ini.set(SaveFiles.STEAM_ID, Long.toString(id));
+                    exportSave(true);
+                });
+    }
+
+    private void saveZip(SaveFiles.Zip z) {
+        outgoing = z;
+        start(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/zip")
+                .putExtra(Intent.EXTRA_TITLE, z.name), SAVE_OUT);
+    }
+
+    private void savePicked(int request, Uri uri) {
+        File data = SettingsMenu.gameFolder(this);
+        if (uri == null || data == null) {
+            new SettingsMenu(this, controls).show();
+            return;
+        }
+        Toast.makeText(this, "Reading the save…", Toast.LENGTH_SHORT).show();
+        new Thread(() -> {
+            try {
+                SaveFiles.Incoming in = request == SAVE_FOLDER ? SaveFiles.readFolder(getContentResolver(), uri)
+                                                               : SaveFiles.readZip(getContentResolver(), uri);
+                String done = SaveFiles.install(data, in);
+                runOnUiThread(() -> saveOver(done));
+            } catch (java.io.IOException | RuntimeException e) {
+                saveDone("Couldn't import it: " + e.getMessage());
+            }
+        }, "SaveImport").start();
+    }
+
+    private void saveWritten(Uri uri) {
+        SaveFiles.Zip z = outgoing;
+        outgoing = null;
+        if (uri == null || z == null) {
+            saveDone(null);
+            return;
+        }
+        new Thread(() -> {
+            try {
+                SaveFiles.write(getContentResolver(), uri, z.bytes);
+                saveDone(z.message);
+            } catch (java.io.IOException | RuntimeException e) {
+                saveDone("Couldn't write it: " + e.getMessage());
+            }
+        }, "SaveWrite").start();
+    }
+
+    // The menu again, on Saves, with what happened
+    private void saveDone(String message) {
+        runOnUiThread(() -> {
+            if (message != null) SettingsMenu.saveMessage = message;
+            if (!isFinishing()) new SettingsMenu(this, controls).show();
+        });
+    }
+
+    // A save was put in place of the one the game has loaded. The game would write its own back the next time it saves
+    // (an autosave is enough), so it closes now, without saving; the message is shown on the next start.
+    void saveOver(String message) {
+        File data = SettingsMenu.gameFolder(this);
+        try {
+            if (data != null) java.nio.file.Files.write(SaveFiles.pendingMessage(data).toPath(),
+                    message.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        } catch (java.io.IOException ignored) {
+            // (only the message is lost)
+        }
+        Toast.makeText(this, "Save in place. The game closes now; open it again to play it.", Toast.LENGTH_LONG).show();
+        getWindow().getDecorView().postDelayed(() -> {
+            finishAffinity();
+            android.os.Process.killProcess(android.os.Process.myPid());
+        }, 2500);
+    }
+
+    // What the last import or restore said, once
+    private void showSaveMessage() {
+        File data = SettingsMenu.gameFolder(this);
+        if (data == null) return;
+        File f = SaveFiles.pendingMessage(data);
+        if (!f.isFile()) return;
+        try {
+            String m = new String(java.nio.file.Files.readAllBytes(f.toPath()), java.nio.charset.StandardCharsets.UTF_8);
+            f.delete();
+            Toast.makeText(this, m, Toast.LENGTH_LONG).show();
+        } catch (java.io.IOException ignored) {
+            // (nothing imported)
+        }
+    }
+
+    // ---- Settings → Mods & cheats (ModFiles) ----------------------------------------------------------------------------
+
+    boolean restartPending;  // a mod with game files was added, removed or switched: those load when the game starts
+
+    void importMod() {
+        start(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+                .putExtra(Intent.EXTRA_MIME_TYPES, new String[] {"application/zip", "application/x-zip-compressed",
+                        "application/octet-stream"}), IMPORT_MOD);
+    }
+
+    void importCheats() {
+        start(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+                .putExtra(Intent.EXTRA_MIME_TYPES, new String[] {"text/plain", "application/octet-stream"}), IMPORT_CHEATS);
+    }
+
+    private void modPicked(int request, Uri uri) {
+        File data = SettingsMenu.gameFolder(this);
+        if (uri == null || data == null) {
+            new SettingsMenu(this, controls).show();
+            return;
+        }
+        Toast.makeText(this, request == IMPORT_MOD ? "Adding the mod…" : "Adding the cheats…", Toast.LENGTH_SHORT).show();
+        new Thread(() -> {
+            String done;
+            boolean game = false;
+            try {
+                if (request == IMPORT_MOD) {
+                    done = "Mod added: " + ModFiles.importZip(getContentResolver(), uri, data);
+                    File made = ModFiles.lastImported;
+                    game = made != null && new File(made, "romfs").isDirectory();
+                } else {
+                    done = "Cheats added to the mod " + ModFiles.importCheats(getContentResolver(), uri, data)
+                            + ". Turn them on below; they work within a second.";
+                }
+            } catch (java.io.IOException | RuntimeException e) {
+                done = "Couldn't add it: " + e.getMessage();
+            }
+            final String msg = done;
+            final boolean restart = game;
+            runOnUiThread(() -> {
+                if (restart) restartPending = true;
+                SettingsMenu.modMessage = msg + (restart ? " Its game files load the next time the game starts." : "");
+                if (!isFinishing()) new SettingsMenu(this, controls).show();
+            });
+        }, "ModImport").start();
+    }
+
     static File losslessDll(android.content.Context context) {
         return new File(context.getFilesDir(), "Lossless.dll");
     }
@@ -629,6 +811,12 @@ public final class GameActivity extends NativeActivity implements TouchPad.Host 
         Uri uri = result == RESULT_OK && data != null ? data.getData() : null;
         if (request == IMPORT_DLL) {
             dllPicked(uri);
+        } else if (request == IMPORT_MOD || request == IMPORT_CHEATS) {
+            modPicked(request, uri);
+        } else if (request == SAVE_ZIP || request == SAVE_FOLDER) {
+            savePicked(request, uri);
+        } else if (request == SAVE_OUT) {
+            saveWritten(uri);
         } else if (request == IMPORT_SHADERS || request == EXPORT_SHADERS) {
             shadersPicked(request, uri);
         } else if (request == PICK_IMAGE) {

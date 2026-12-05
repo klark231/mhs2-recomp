@@ -139,18 +139,57 @@ void mount(const char* name, const std::string& dir, bool read_only = false, boo
     printf("[fs] %s: -> %s%s\n", name, dir.c_str(), read_only ? " (solo lectura)" : "");
 }
 
-// "rom:/data/a.dat" -> "<carpeta de rom>/data/a.dat" y su punto de montaje. Vacío si el punto de montaje no
-// existe. Un nombre sin ':' es el punto de montaje entero ("save" en CommitSaveData).
+// Mods, as LayeredFS does on a Switch (as the MH Rise port's): <datos>/mods/<any name>/romfs/... holds files that take
+// the place of the game's: MH Stories 2's .arc archives under nativeNXx64/ (or are added to it). Several mods: the first
+// by folder name wins for a file both have. A folder whose name starts with '.' or '#' is switched off. Read once, when
+// the romfs is first used: added or switched mods count from the next start.
+const std::vector<std::string>& mod_roots() {
+    static const std::vector<std::string> roots = [] {
+        std::vector<std::string> r;
+        const std::string dir = data_dir() + "/mods";
+        if (DIR* d = opendir(dir.c_str())) {
+            while (const dirent* e = readdir(d)) {
+                if (e->d_name[0] == '.' || e->d_name[0] == '#') continue;
+                const std::string root = dir + "/" + e->d_name + "/romfs";
+                struct stat st;
+                if (stat(root.c_str(), &st) == 0 && S_ISDIR(st.st_mode)) r.push_back(root);
+            }
+            closedir(d);
+        }
+        std::sort(r.begin(), r.end());
+        for (const std::string& m : r) printf("[fs] mod: %s\n", m.c_str());
+        return r;
+    }();
+    return roots;
+}
+
+// "rom:/data/a.dat" -> "<carpeta de rom>/data/a.dat" y su punto de montaje (or a mod's copy of it, for the game's romfs:
+// MH Stories 2 mounts it as app:). Vacío si el punto de montaje no existe. Un nombre sin ':' es el punto de montaje entero
+// ("save" en CommitSaveData).
 std::string host_path(const char* path, Mount* out = nullptr) {
     const char* colon = strchr(path, ':');
     std::string name = colon ? std::string(path, colon - path) : path;
-    std::lock_guard lock(g_mounts_m);
-    auto it = g_mounts.find(name);
-    if (it == g_mounts.end()) return {};
-    if (out) *out = it->second;
     const char* rest = colon ? colon + 1 : "";
     while (*rest == '/') rest++;
-    return it->second.dir + "/" + rest;
+    Mount m;
+    {
+        std::lock_guard lock(g_mounts_m);
+        auto it = g_mounts.find(name);
+        if (it == g_mounts.end()) return {};
+        m = it->second;
+    }
+    if (out) *out = m;
+    if (*rest && m.read_only && m.dir == rutas::get().romfs)
+        for (const std::string& root : mod_roots()) {
+            const std::string modded = root + "/" + rest;
+            struct stat st;
+            if (stat(modded.c_str(), &st) == 0 && S_ISREG(st.st_mode)) {
+                static std::atomic<int> logged{0};
+                if (logged++ < 64) printf("[fs] mod file: %s\n", modded.c_str());
+                return modded;
+            }
+        }
+    return m.dir + "/" + rest;
 }
 
 // La carpeta de la partida. DEPURACIÓN: si al abrir el juego existe <datos>/save_prueba, se usa esa (y save_prueba.bak) y

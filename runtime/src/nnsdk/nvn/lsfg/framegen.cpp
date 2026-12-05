@@ -736,7 +736,11 @@ void FrameGen::present(Window& w, Texture* t) {
     // target, 2x at 30 fps as always.
     const int target = NVN_FLAG("fg_target_120") ? 120 : NVN_FLAG("fg_target_90") ? 90 : NVN_FLAG("fg_target_60") ? 60 : 0;
     const int64_t vblank = refresh_ns(w);
-    const double real_ms = std::max(ema_, frame_period_ns() / 1e6);
+    // The real frames' pace is the limiter's (window.cpp: Settings → FPS limit), not the measured one: every picture
+    // shown costs a refresh, so with m of them per real frame the game can't go faster than m refreshes each, and a
+    // multiplier taken from the measured time fed itself (3x made the real frames slower, which asked for 4x: 14 fps).
+    // With the limit at 60 on a 60 Hz screen there's no refresh to spare, and nothing is generated.
+    const double real_ms = frame_period_ns() / 1e6;
     const int vblanks = std::max(1, static_cast<int>(real_ms * 1e6 / static_cast<double>(vblank) + 0.25));
     int want = 2;
     if (target) want = std::clamp(static_cast<int>(std::lround(target * real_ms / 1000.0)), 1, std::min(vblanks, 1 + kMaxExtra + 1));
@@ -764,8 +768,8 @@ void FrameGen::present(Window& w, Texture* t) {
     if (pace_ok == pace_logged_) {
         pace_logged_ = !pace_ok;
         if (!pace_ok)
-            NVN_LOG("lsfg: el juego no va a 30 fps (intervalo %d, %.1f ms por frame, ritmo %.1f ms): sin generar\n",
-                    w.present_interval, ema_, frame_period_ns() / 1e6);
+            NVN_LOG("lsfg: sin hueco para generar (límite de FPS %.1f ms por frame, %.1f ms medidos, pantalla %.1f ms): "
+                    "pon el límite a 30 o menos\n", frame_period_ns() / 1e6, ema_, vblank / 1e6);
     }
     if (!pace_ok) {
         skip_pace_++;

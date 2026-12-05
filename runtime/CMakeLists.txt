@@ -77,6 +77,7 @@ add_library(nnsdk SHARED
   src/nnsdk/setjmp.S
   src/nnsdk/album.cpp
   src/nnsdk/bcat.cpp
+  src/nnsdk/cheats.cpp
   src/nnsdk/crypto.cpp
   src/nnsdk/cxx_ios.cpp
   src/nnsdk/ec.cpp

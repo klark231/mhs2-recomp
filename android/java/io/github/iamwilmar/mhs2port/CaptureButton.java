@@ -16,7 +16,8 @@ import java.io.File;
 // controls, like a screen recorder's. Tap: capture the next frame. Hold: save the report zip. Drag: move it; where it
 // was left is remembered. Its window only covers the button, so every other touch still reaches the game.
 final class CaptureButton extends View {
-    static final String SWITCH = "capture_button";
+    // (Off by default: renamed from "capture_button", which earlier builds could leave on, so every install starts without it)
+    static final String SWITCH = "capture_button_on";
 
     interface Host {
         File folder();

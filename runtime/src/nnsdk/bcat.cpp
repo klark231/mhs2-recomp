@@ -6,7 +6,7 @@
 //
 // De dónde sale: <datos>/bcat con el formato de los emuladores (directories/<carpeta>/files/<archivo> y, si está,
 // directories/<carpeta>/files.meta para el digest), o si no hay, las cuatro carpetas del DLC gratuito (TU_ver121 a
-// TU_ver151) que Nintendo servía, integradas. <datos>/no_bcat (al montar): vacía, como antes. Sincronizar termina
+// TU_ver151) que Nintendo servía, integradas. Siempre activa (sin interruptor ni ajuste). Sincronizar termina
 // enseguida: con caché, bien (el juego la lee); sin caché, con el error que da el SDK sin internet.
 //
 // Los objetos los reserva el juego. DeliveryCacheFile/Directory son en el SDK un puntero al objeto IPC (nulo =
@@ -146,10 +146,6 @@ bool folder_cache() {
 
 void load_cache() {
     std::call_once(g_cache_once, [] {
-        if (NVN_FLAG("no_bcat")) {
-            printf("[bcat] no delivery cache (no_bcat)\n");
-            return;
-        }
         if (folder_cache()) {
             printf("[bcat] delivery cache from the data folder's bcat: %zu folder(s)\n", g_cache.size());
         } else {

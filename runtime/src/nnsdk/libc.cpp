@@ -32,7 +32,14 @@ void on_thread_start() {
 }
 }  // namespace nnsdk
 
-extern "C" void nnsdk_attach(const NnsdkHost* host) { g_host = *host; }
+namespace nnsdk {
+void start_cheats();  // cheats.cpp
+}
+
+extern "C" void nnsdk_attach(const NnsdkHost* host) {
+    g_host = *host;
+    nnsdk::start_cheats();
+}
 
 // Destructores de los thread_local del juego (Unreal Engine registra los suyos en más de mil sitios). Corren en orden
 // inverso al acabar la función del hilo (os.cpp: thread_entry), con el TLS del juego todavía vivo; los del hilo

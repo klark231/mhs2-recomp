@@ -24,6 +24,7 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.util.Arrays;
+import java.util.List;
 import java.util.function.IntConsumer;
 import java.util.function.IntSupplier;
 
@@ -143,8 +144,8 @@ final class SettingsMenu {
 
     private String[] sectionNames() {
         return new String[] {tr("Display", "显示"), tr("Graphics", "图形"), tr("GPU driver", "GPU 驱动"), tr("Frame generation", "帧生成"),
-                tr("Performance", "性能"), tr("Touch controls", "触控"), tr("Controller", "实体手柄"), tr("Game data", "游戏数据"),
-                tr("Debug", "调试")};
+                tr("Performance", "性能"), tr("Touch controls", "触控"), tr("Controller", "实体手柄"), tr("Saves", "存档"),
+                tr("Mods & cheats", "MOD 与金手指"), tr("Debug", "调试")};
     }
 
     private void build() {
@@ -177,28 +178,79 @@ final class SettingsMenu {
             case 4: buildPerformance(); break;
             case 5: buildTouch(); break;
             case 6: buildController(); break;
-            case 7: buildGameData(); break;
+            case 7: buildSaves(); break;
+            case 8: buildMods(); break;
             default: buildDebug(); break;
         }
     }
 
-    // ---- Game data: the BCAT delivery cache (runtime/src/nnsdk/bcat.cpp) ------------------------------------------------
+    // ---- Saves (SaveFiles, SteamSave; as the MH Rise port's) --------------------------------------------------------------
 
-    private void buildGameData() {
-        header(tr("Free DLC (BCAT)", "免费 DLC（BCAT）"));
-        File custom = folder != null ? new File(folder, "bcat/directories") : null;
-        boolean own = custom != null && custom.isDirectory();
-        note(own ? tr("Using the bcat folder in the data folder (bcat/directories).", "正在使用数据文件夹中的 bcat 文件夹（bcat/directories）。")
-                 : tr("Using the built-in free DLC set (title updates 1.2.1 to 1.5.1).", "正在使用内置的免费 DLC 数据（1.2.1 至 1.5.1 更新）。"));
-        flag(tr("Free DLC delivery", "免费 DLC 推送"),
-                tr("The game got its free DLC from Nintendo's delivery service (BCAT), which an offline phone never reaches, "
-                        + "so those items were missing. On: the port hands the game the delivery the console got, and the "
-                        + "free DLC unlocks at the title screen or when you load your save. A bcat folder in the data "
-                        + "folder (the emulators' layout: bcat/directories/...) is used instead when there is one. Takes "
-                        + "effect on the next start.",
-                        "游戏原本通过任天堂的推送服务（BCAT）获得免费 DLC，离线手机无法连接，因此缺少这些内容。开启后移植版会把主机收到的推送数据交给游戏，"
-                                + "免费 DLC 会在标题画面或读取存档时解锁。若数据文件夹中有 bcat 文件夹（模拟器格式：bcat/directories/...）则优先使用。下次启动生效。"),
-                "no_bcat", true);
+    static String saveMessage;  // what the last export or failed import said (the menu comes back with it)
+
+    private void buildSaves() {
+        if (folder == null) {
+            note(tr("Pick the game folder first.", "请先选择游戏目录。"));
+            return;
+        }
+        if (saveMessage != null) {
+            note(saveMessage);
+            saveMessage = null;
+        }
+        header(tr("This save", "当前存档"));
+        note(SaveFiles.describe(folder, chinese) + tr(" The port uses the Switch's save files, so an exported save works on "
+                + "the Switch (JKSV or Checkpoint), Eden and Yuzu as it is.", "本移植版使用 Switch 存档格式，导出的存档可直接用于 Switch（JKSV 或 Checkpoint）、Eden 和 Yuzu。"));
+        action(tr("Export (Switch, Eden)", "导出（Switch、Eden）"), tr("Saves a zip of the save folder.", "将存档目录打包为 ZIP。"), () -> {
+            dialog.dismiss();
+            activity.exportSave(false);
+        });
+        action(tr("Export for Steam", "导出至 Steam"), tr("Converts each slot to the PC version's and encrypts it for your Steam ID "
+                + "(asked the first time, then kept), in a zip to put in Steam's userdata\\<id>\\1277400\\remote. Close the "
+                + "game and turn off Steam Cloud for it first, keep that folder's own mhr_sys.sav, and save once on each slot "
+                + "there first so the game lists it.", "将每个栏位转换为 PC 版格式并按你的 Steam ID 加密（首次询问后保存），放入 Steam 的 userdata\\<id>\\1277400\\remote。请先关闭游戏和 Steam 云同步，保留该目录自己的 mhr_sys.sav，并先在 PC 版对应栏位存档一次。"), () -> {
+            dialog.dismiss();
+            activity.exportSave(true);
+        });
+        String id = new Ini(folder).get(SaveFiles.STEAM_ID);
+        action(tr("Steam ID", "Steam ID"), (id != null ? tr("Now: ", "当前：") + id + ". " : "")
+                + tr("The account an exported Steam save is encrypted for.", "导出的 Steam 存档将为该账户加密。"), () -> {
+            dialog.dismiss();
+            activity.askSteamId(folder, "");
+        });
+
+        header(tr("Import", "导入"));
+        note(tr("Takes the place of this save; the one here is backed up first. A Steam save is decrypted and converted on its "
+                + "own (no Steam ID needed); this save's slot list stays, so a converted slot shows if it has been saved on here "
+                + "once. The game closes right after, so it can't write the old save back.",
+                "先备份当前存档再替换。Steam 存档会自动解密并转换（无需 Steam ID）；保留当前存档的栏位列表，因此转换的栏位需在本机存过一次才会显示。导入完成后游戏会关闭，避免旧存档被写回。"));
+        String[] from = {tr("From a .zip", "从 ZIP 文件"), tr("From a folder", "从文件夹")};
+        action(tr("Import a save", "导入存档"), tr("A zip or a folder with the .sav files: from the Switch, Eden, Yuzu, another copy of "
+                + "the port, or Steam (its remote folder).", "选择含 .sav 文件的 ZIP 或目录：Switch、Eden、Yuzu、其他移植版或 Steam（remote 目录）。"),
+                () -> dropDown(tr("Import a save", "导入存档"), from, -1, i -> {
+                    dialog.dismiss();
+                    activity.pickSave(i == 1);
+                }));
+        List<File> backups = SaveFiles.backups(folder);
+        if (!backups.isEmpty()) {
+            String[] names = new String[backups.size()];
+            for (int i = 0; i < names.length; i++) names[i] = backups.get(i).getName();
+            action(tr("Restore a backup", "恢复备份"), tr("The save as it was before an import or restore (the last 10 are kept).",
+                    "恢复到导入或还原之前的状态，保留最近 10 个备份。"),
+                    () -> dropDown(tr("Restore a backup", "恢复备份"), names, -1, i -> dropDown(tr("Restore the save from ", "从以下备份恢复存档：") + names[i] + "?",
+                            new String[] {tr("Keep this one", "保留当前存档"), tr("Restore it", "恢复备份")}, -1, k -> {
+                                if (k == 1) {
+                                    try {
+                                        String done = SaveFiles.restore(folder, backups.get(i));
+                                        dialog.dismiss();
+                                        activity.saveOver(done);
+                                        return;
+                                    } catch (java.io.IOException e) {
+                                        saveMessage = tr("Couldn't restore it: ", "恢复失败：") + e.getMessage();
+                                    }
+                                }
+                                build();
+                            })));
+        }
     }
 
     private void buildDisplay() {
@@ -646,8 +698,10 @@ final class SettingsMenu {
                 + "on Steam.", "在游戏帧之间生成画面，让动作更流畅，游戏本身速度不变。内置算法无需任何文件；Lossless Scaling 算法需要你自己在 Steam 上购买的 Lossless Scaling 中的 Lossless.dll。"));
         final boolean lossless = GameActivity.hasLosslessDll(activity, folder);
         flag(tr("Frame generation", "帧生成"),
-                tr("On: made-up frames between the game's. Best with 30 fps and a 60 Hz or faster screen. Applies within a "
-                        + "second.", "开启后在游戏帧之间插入生成帧。最适合 30 帧配合 60 Hz 或更高刷新率的屏幕。一秒内生效。"),
+                tr("On: made-up frames between the game's. Needs Graphics → FPS limit at 30 or lower: every picture shown "
+                        + "takes a screen refresh, so at 60 on a 60 Hz screen there's no room and nothing is made. Best with 30 "
+                        + "and a 60 Hz or faster screen. Applies within a second.",
+                        "开启后在游戏帧之间插入生成帧。需要将 图形 → 帧率上限 设为 30 或更低：每张画面都占用一次屏幕刷新，60 Hz 屏幕上限 60 时没有空间生成。最适合 30 帧配合 60 Hz 或更高刷新率的屏幕。一秒内生效。"),
                 "lsfg", false);
         final boolean builtin = !lossless || has("fg_builtin");
         choice(tr("Generator", "帧生成算法"),
@@ -664,8 +718,8 @@ final class SettingsMenu {
                 });
         exclusive(tr("Target", "目标帧率"),
                 tr("Off: one made-up frame between each two real ones (30 → 60). With a target, as many as it takes to "
-                        + "reach it (adaptive, like Lossless Scaling's): at 20 real fps two (60), on a 120 Hz screen up to "
-                        + "three. Never above the screen's refresh rate, and each extra frame costs about as much GPU as the "
+                        + "reach it from the FPS limit (adaptive, like Lossless Scaling's): with the limit at 20, two (60); on a "
+                        + "120 Hz screen up to three. Never above the screen's refresh rate, and each extra frame costs about as much GPU as the "
                         + "first, so on a busy GPU it can slow the real frames down. Applies at once.",
                         "关闭时每两帧真实画面之间插入一帧（30 → 60）。设定目标后按需插帧（自适应，类似 Lossless Scaling）：例如 20 帧到 60 帧插入两帧，120 Hz 屏幕最多三帧。不超过屏幕刷新率；每多插一帧 GPU 开销与第一帧相近，GPU 繁忙时可能拖慢真实帧。立即生效。"),
                 new String[] {tr("Off (2x)", "关闭（2 倍）"), "60 fps", "90 fps", "120 fps"},
@@ -843,6 +897,199 @@ final class SettingsMenu {
                         ShaderPack.remove(folder);
                         build();
                     });
+    }
+
+    // ---- Mods & cheats (ModFiles; runtime fs.cpp's mod layer and cheats.cpp; as the MH Rise port's) --------------------
+
+    static String modMessage;  // what the last import said (the menu comes back with it)
+    private static final String MY_CHEATS = "My cheats";  // the mod the editor writes new cheats into
+
+    private void buildMods() {
+        if (folder == null) {
+            note(tr("Pick the game folder first.", "请先选择游戏目录。"));
+            return;
+        }
+        if (modMessage != null) {
+            note(modMessage);
+            modMessage = null;
+        }
+        header(tr("Mods", "MOD"));
+        if (activity.restartPending)
+            action(tr("Restart to apply your changes", "重启以应用更改"),
+                    tr("Mods with game files were added, removed, or turned on or off: those load when the game starts.",
+                            "已添加、移除或启停含游戏资源的 MOD，这些资源在游戏启动时加载。"), activity::restartGame);
+        note(tr("Each mod is a folder in ", "每个 MOD 是 ") + ModFiles.modsDir(folder) + tr(", laid out as for Eden: romfs/ with the "
+                + "game files it replaces (MH Stories 2's are .arc archives under romfs/nativeNXx64/), cheats/ with its "
+                + "cheat files. Switch mods work as they are. PC mods (.arc files in nativePC/ for bootleg-nativepc, or in "
+                + "nativeDX11x64/) are taken onto the same paths: data mods work, texture mods may not (PC texture format). "
+                + "Cheats apply right away; game files the next time the game starts.",
+                " 中的一个目录，结构与 Eden 相同：romfs/ 放替换的游戏文件（MH Stories 2 的 .arc 位于 romfs/nativeNXx64/），cheats/ 放金手指。Switch MOD 可直接使用；PC MOD（nativePC/ 或 nativeDX11x64/ 中的 .arc）会放到相同路径：数据类 MOD 可用，贴图类可能无法正常显示（PC 贴图格式）。金手指立即生效，游戏文件需重启游戏。"));
+        action(tr("Add a mod (.zip)", "添加 MOD（.zip）"),
+                tr("A zip with a romfs/, nativeNXx64/, nativePC/ or nativeDX11x64/ folder, or cheats/. Restart to apply its game files.",
+                        "含 romfs/、nativeNXx64/、nativePC/、nativeDX11x64/ 或 cheats/ 目录的 ZIP。游戏文件需重启生效。"),
+                () -> {
+                    dialog.dismiss();
+                    activity.importMod();
+                });
+        List<ModFiles.Mod> mods = ModFiles.list(folder);
+        for (ModFiles.Mod m : mods) {
+            java.util.List<String> contents = new java.util.ArrayList<>();
+            if (m.romfs) contents.add(tr("Game files", "游戏文件"));
+            if (m.cheats) contents.add(tr("Cheats", "金手指"));
+            String what = contents.isEmpty() ? tr("No supported files", "没有支持的文件") : android.text.TextUtils.join(", ", contents);
+            toggle(m.name, what + tr(". In ", "。目录：") + m.dir.getName() + ".", () -> m.on ? 1 : 0, v -> {
+                if (!ModFiles.setOn(m, v != 0)) {
+                    android.widget.Toast.makeText(activity, tr("Couldn't rename ", "无法重命名 ") + m.dir.getName(),
+                            android.widget.Toast.LENGTH_LONG).show();
+                } else if (m.romfs) {
+                    activity.restartPending = true;
+                }
+                build();
+            });
+        }
+        if (!mods.isEmpty()) {
+            String[] names = new String[mods.size()];
+            for (int i = 0; i < names.length; i++) names[i] = mods.get(i).name;
+            action(tr("Remove a mod", "移除 MOD"), tr("Deletes the mod's folder and everything in it.", "删除该 MOD 的目录及其中所有文件。"),
+                    () -> dropDown(tr("Remove a mod", "移除 MOD"), names, -1,
+                            i -> dropDown(tr("Delete ", "删除 ") + names[i] + "?", new String[] {tr("Keep it", "保留"), tr("Delete it", "删除")}, -1, k -> {
+                                if (k == 1) {
+                                    boolean game = mods.get(i).romfs && mods.get(i).on;
+                                    if (ModFiles.delete(mods.get(i)) && game) activity.restartPending = true;
+                                }
+                                build();
+                            })));
+        }
+
+        header(tr("Cheats", "金手指"));
+        String buildId = ModFiles.buildId(folder);
+        note(buildId != null
+                ? tr("Atmosphere cheats, as in Eden. This game's build ID is ", "使用与 Eden 兼容的 Atmosphère 金手指。游戏的构建 ID 为 ") + buildId
+                        + tr(", so a mod's cheat file is cheats/", "，对应金手指文件为 cheats/") + buildId + tr(".txt. A cheat turned on starts "
+                        + "working within a second and runs 12 times a second, as on the console; the master code of its "
+                        + "file ({...}) runs along with it.", ".txt。开启后约一秒生效，每秒执行 12 次（与主机一致），文件中的主代码（{...}）会同时运行。")
+                : tr("Can't read the game's build ID (the exefs isn't where the setup found it), so no cheats can be listed.",
+                        "无法读取游戏构建 ID（exefs 不在初始设置找到的位置），因此无法列出金手指。"));
+        if (buildId == null) return;
+        action(tr("Add a cheat file (.txt)", "添加金手指文件（.txt）"),
+                tr("Pick a cheat .txt for this version of the game (Atmosphere / Eden format). It goes into a mod of its own, "
+                        + "named after the file. A file named after another build ID is for another game version and isn't taken.",
+                        "选择与当前游戏版本匹配的金手指文本（Atmosphère / Eden 格式），将以文件名创建独立 MOD。其他构建 ID 的文件不会被导入。"),
+                () -> {
+                    dialog.dismiss();
+                    activity.importCheats();
+                });
+        action(tr("Write a cheat", "编写金手指"),
+                tr("A new cheat: its name, then its codes (8-digit hex words, as in any Atmosphere cheat file). It goes into "
+                        + "the mod \"" + MY_CHEATS + "\" and is listed below to turn on.",
+                        "新建金手指：先输入名称，再输入代码（8 位十六进制，与 Atmosphère 金手指文件相同）。保存到 MOD「" + MY_CHEATS + "」，并在下方列出以便开启。"),
+                this::writeCheat);
+        boolean any = false;
+        for (ModFiles.Mod m : mods) {
+            if (!m.on) continue;
+            List<File> files = ModFiles.cheatFiles(m, buildId);
+            for (File f : files) {
+                List<ModFiles.Cheat> cheats = ModFiles.cheats(m, f);
+                note("◆ " + m.name + (files.size() > 1 ? " · " + f.getName() : ""));
+                for (ModFiles.Cheat c : cheats) {
+                    if (c.master) continue;
+                    any = true;
+                    toggle(c.name, tr("From ", "来源：") + m.name + tr(". On: it runs 12 times a second, as on the console.",
+                            "。开启后每秒执行 12 次，与主机一致。"), () -> ini.on(c.key) ? 1 : 0, v -> ini.setOn(c.key, v != 0));
+                }
+                action(tr("Edit ", "编辑 ") + m.name + tr("'s cheat file", " 的金手指文件"),
+                        tr("The whole file as text: rename, fix or delete cheats, or paste more in. Saved as you close the box; "
+                                + "applies within a second.", "以文本编辑整个文件：重命名、修改、删除或粘贴金手指。关闭对话框时保存，约一秒内生效。"),
+                        () -> editCheatFile(f));
+            }
+            int other = ModFiles.otherBuilds(m, buildId);
+            if (other > 0) note(m.name + ": " + other + tr(" cheat file(s) for another game version, not used.", " 个其他游戏版本的金手指文件已跳过。"));
+        }
+        if (!any) note(tr("No cheats yet. Add a cheat file, write one, or add a mod with a cheats folder.",
+                "尚无金手指。可添加金手指文件、自行编写，或添加包含 cheats 目录的 MOD。"));
+    }
+
+    // The editor: a name, then the codes, appended to My cheats' file for this build
+    private void writeCheat() {
+        File file = ModFiles.cheatFile(folder, MY_CHEATS);
+        if (file == null) return;
+        dialog.dismiss();
+        new TextPrompt(activity, chinese).show(tr("Cheat name", "金手指名称"), tr("As it shows in the list", "在列表中显示的名称"), "", "",
+                1, 64, false, false, name -> {
+                    if (name == null || name.trim().isEmpty()) {
+                        reopen();
+                        return;
+                    }
+                    askCheatCodes(file, name.trim().replace("]", ")"), "", "");
+                });
+    }
+
+    private void askCheatCodes(File file, String name, String typed, String error) {
+        new TextPrompt(activity, chinese).show(tr("Codes for ", "代码：") + name,
+                tr("8-digit hex words, a line per opcode (e.g. 04000000 00123456 0098967F)", "每行一条指令，8 位十六进制（例：04000000 00123456 0098967F）"),
+                typed, error, 1, 8192, false, true, codes -> {
+                    if (codes == null) {
+                        reopen();
+                        return;
+                    }
+                    StringBuilder clean = new StringBuilder();
+                    for (String line : codes.split("\\r?\\n")) {
+                        String l = line.trim().toUpperCase(java.util.Locale.ROOT);
+                        if (l.isEmpty()) continue;
+                        if (!l.matches("[0-9A-F]{8}( +[0-9A-F]{8})*")) {
+                            askCheatCodes(file, name, codes, tr("Not a code line: ", "不是有效的代码行：") + line.trim());
+                            return;
+                        }
+                        clean.append(l.replaceAll(" +", " ")).append('\n');
+                    }
+                    if (clean.length() == 0) {
+                        askCheatCodes(file, name, codes, tr("No codes.", "没有代码。"));
+                        return;
+                    }
+                    try {
+                        java.nio.file.Files.createDirectories(file.getParentFile().toPath());
+                        String before = file.isFile() ? new String(java.nio.file.Files.readAllBytes(file.toPath()),
+                                java.nio.charset.StandardCharsets.UTF_8) : "";
+                        String text = before + (before.isEmpty() || before.endsWith("\n") ? "" : "\n") + (before.isEmpty() ? "" : "\n")
+                                + "[" + name + "]\n" + clean;
+                        java.nio.file.Files.write(file.toPath(), text.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                        ini.setOn(ModFiles.key(MY_CHEATS, name), true);
+                        modMessage = tr("Cheat \"", "金手指「") + name + tr("\" saved and turned on.", "」已保存并开启。");
+                    } catch (java.io.IOException e) {
+                        modMessage = tr("Couldn't save it: ", "保存失败：") + e.getMessage();
+                    }
+                    reopen();
+                });
+    }
+
+    private void editCheatFile(File f) {
+        String text;
+        try {
+            text = new String(java.nio.file.Files.readAllBytes(f.toPath()), java.nio.charset.StandardCharsets.UTF_8);
+        } catch (java.io.IOException e) {
+            modMessage = tr("Couldn't read it: ", "无法读取：") + e.getMessage();
+            build();
+            return;
+        }
+        dialog.dismiss();
+        new TextPrompt(activity, chinese).show(f.getParentFile().getParentFile().getName(), tr("[name] lines start a cheat, {name} the master code",
+                "[名称] 开始一个金手指，{名称} 为主代码"), text, "", 0, 1 << 20, false, true, edited -> {
+                    if (edited != null && !edited.equals(text)) {
+                        try {
+                            java.nio.file.Files.write(f.toPath(), edited.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                            modMessage = tr("Cheat file saved.", "金手指文件已保存。");
+                        } catch (java.io.IOException e) {
+                            modMessage = tr("Couldn't save it: ", "保存失败：") + e.getMessage();
+                        }
+                    }
+                    reopen();
+                });
+    }
+
+    // The menu again, rebuilt (a cheat added or a file changed)
+    private void reopen() {
+        build();
+        show();
     }
 
     // ---- Debug → Shaders and Driver workarounds: for one GPU or driver's bugs (as the MH Rise port's) --------------------
@@ -1840,7 +2087,7 @@ final class SettingsMenu {
         "lsfg_sin_guarda", "sin_sombras", "sin_sombras_dinamicas", "sombras_media", "sombras_baja", "texturas_media", "texturas_baja", "resolution_240", "resolution_360", "resolution_432", "resolution_480",
         "resolution_576", "resolution_648", "resolution_720", "dynres_standard", "dynres_wide", "sin_precalentado", "sin_pipelines_async", "pipeline_threads_1", "pipeline_threads_2",
         "pipeline_threads_3", "pipeline_threads_6", "async_present", "gpu_unswizzle", "no_shader_record", "no_shader_warmup",
-        "migas", "capture_button", "fg_builtin", "fg_target_60", "fg_target_90", "fg_target_120", "lod_25", "lod_50", "lod_75", "lod_150", "lod_200", "sombras_minima", "sombras_dos_cascadas", "sombras_una_cascada", "sombras_lejanas_alternas", "no_quad_derivatives", "no_return_mali", "sin_area", "sin_store_ops", "sin_clear_diferido", "sin_shuffle_qualcomm", "sin_return_qualcomm", "sin_spirv_opt", "sin_entradas_enteras", "short_subgroups", "no_robust", "perf_stats", "sin_prepase", "no_bcat", "mali_subgroups", "robusto", "aspect_4_3", "aspect_21_9", "aspect_16_10", "aspect_stretch", "hud_stretch", "hud_spread", "no_bc_astc", "bc_on_cpu", "sync_astc", "astc_cache_in_data_folder", "barreras_justas", "barrier_bits", "sin_aplazar_graficos", "no_adpf", "low_memory", "memory_saver", "sin_bindless_arrays",
+        "migas", "capture_button", "capture_button_on", "fg_builtin", "fg_target_60", "fg_target_90", "fg_target_120", "lod_25", "lod_50", "lod_75", "lod_150", "lod_200", "sombras_minima", "sombras_dos_cascadas", "sombras_una_cascada", "sombras_lejanas_alternas", "no_quad_derivatives", "no_return_mali", "sin_area", "sin_store_ops", "sin_clear_diferido", "sin_shuffle_qualcomm", "sin_return_qualcomm", "sin_spirv_opt", "sin_entradas_enteras", "short_subgroups", "no_robust", "perf_stats", "sin_prepase", "mali_subgroups", "robusto", "aspect_4_3", "aspect_21_9", "aspect_16_10", "aspect_stretch", "hud_stretch", "hud_spread", "no_bc_astc", "bc_on_cpu", "sync_astc", "astc_cache_in_data_folder", "barreras_justas", "barrier_bits", "sin_aplazar_graficos", "no_adpf", "low_memory", "memory_saver", "sin_bindless_arrays",
         "sin_afinidad", "video_hw", "registro", "botones_xbox",
         "botones_retro", "sin_fps", TV_MODE, SYSTEM_BARS,
     };
