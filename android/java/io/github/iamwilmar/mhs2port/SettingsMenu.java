@@ -34,6 +34,9 @@ import java.util.function.IntSupplier;
 // Debug are the game's switches: empty files in the data folder (runtime/src/nnsdk/nvn/flags.h) that the game checks
 // once a second. The ones only read at start-up say so in their help. The app's own choices go in mhs2.ini (Ini).
 final class SettingsMenu {
+    // The picture filters, in the order of runtime/src/nnsdk/nvn/shaders/filters.comp (mhs2.ini filter = index)
+    private static final String[] FILTERS = {"Off", "Game Clarity", "Cinematic", "Vivid", "Competitive",
+            "Adaptive Sharpen", "Filmic", "Arcade", "Retro CRT", "Upscale Sharp", "Pixel Clean", "Anime Edge", "Cartoon"};
     static final int PANEL = 0xF0201010, ROW = 0xFF2C1614, EDGE = 0xFFC49646, GOLD = 0xFFE2B65C, CREAM = 0xFFF0E4C8,
             DIM = 0xFFB09C84, RED = 0xFFB0221E, GREEN = 0xFF508E36;
 
@@ -141,7 +144,7 @@ final class SettingsMenu {
     private String[] sectionNames() {
         return new String[] {tr("Display", "显示"), tr("Graphics", "图形"), tr("GPU driver", "GPU 驱动"), tr("Frame generation", "帧生成"),
                 tr("Performance", "性能"), tr("Touch controls", "触控"), tr("Controller", "实体手柄"), tr("Game data", "游戏数据"),
-                tr("Debug", "调试")};
+                tr("Workarounds", "兼容选项"), tr("Debug", "调试")};
     }
 
     private void build() {
@@ -175,6 +178,7 @@ final class SettingsMenu {
             case 5: buildTouch(); break;
             case 6: buildController(); break;
             case 7: buildGameData(); break;
+            case 8: buildWorkarounds(); break;
             default: buildDebug(); break;
         }
     }
@@ -387,11 +391,26 @@ final class SettingsMenu {
                         + "the GPU is short of time. Off: linear scaling, a little cheaper. Applies at once.",
                         "使用 AMD FSR 1 将游戏画面放大至屏幕，比普通缩放更清晰。GPU 时间不足时会自动降级。关闭后采用开销较低的线性缩放。立即生效。"),
                 "sin_fsr", true);
-        flag(tr("Texture arrays (bindless)", "纹理数组（无绑定）"),
-                tr("How shaders read many of the game's textures at once. Turn it off if your driver draws things black. "
-                        + "Shaders are translated again with the change; takes effect on the next start.",
-                        "控制着色器一次读取多张纹理的方式。若驱动导致物体显示为黑色可关闭。更改后着色器会重新翻译，下次启动生效。"),
-                "sin_bindless_arrays", true);
+        choice(tr("Picture filter", "画面滤镜"),
+                tr("A look over the whole picture: Winlator Ludashi Plus's presets (sharper detail, film colours, a CRT "
+                        + "screen…) and Cartoon, flat cel shading with ink outlines. One extra pass over each frame: about a "
+                        + "millisecond of GPU on a mid-range phone, nothing when Off. Applies at once.",
+                        "整体画面风格：Winlator Ludashi Plus 的预设（更清晰的细节、电影色调、CRT 显示器效果等），以及卡通：平涂色块加描边。"
+                        + "每帧多一次处理，中端手机约占 1 毫秒 GPU，关闭时无开销。立即生效。"),
+                FILTERS, () -> {
+                    String v = ini.get("filter");
+                    int n = 0;
+                    try { n = v == null ? 0 : Integer.parseInt(v.trim()); } catch (NumberFormatException e) { n = 0; }
+                    return n >= 0 && n < FILTERS.length ? n : 0;
+                }, v -> ini.set("filter", v == 0 ? null : Integer.toString(v)));
+        choice(tr("Filter strength", "滤镜强度"),
+                tr("How strong the picture filter is. Applies at once.", "画面滤镜的强度。立即生效。"),
+                new String[] {tr("Light", "弱"), tr("Medium", "中"), tr("Strong", "强")}, () -> {
+                    String v = ini.get("filter_strength");
+                    int n = 65;
+                    try { n = v == null ? 65 : Integer.parseInt(v.trim()); } catch (NumberFormatException e) { n = 65; }
+                    return n < 50 ? 0 : n < 85 ? 1 : 2;
+                }, v -> ini.set("filter_strength", v == 1 ? null : v == 0 ? "35" : "100"));
         exclusive(tr("Texture filtering", "纹理过滤"),
                 tr("Anisotropic filtering keeps textures sharp on the ground and walls seen at an angle. 16x is this port's "
                         + "default; 4x is a little lighter; off is the console's look. For new textures: reopen the game to see "
@@ -769,6 +788,74 @@ final class SettingsMenu {
                     });
     }
 
+    // ---- Workarounds: for one GPU or driver's bugs, as the MH Rise port's "Driver workarounds" ----------------------------
+    private void buildWorkarounds() {
+        if (gpu == null) gpu = GpuInfo.read(folder);
+        note(tr("Fixes for one GPU's or driver's bugs. Leave them as they are unless something draws wrong, and change one "
+                + "at a time.", "针对特定 GPU 或驱动问题的修正。除非画面异常，否则保持默认；每次只改一项。"));
+        header(tr("Shaders", "着色器"));
+        flag(tr("Texture arrays (bindless)", "纹理数组（无绑定）"),
+                tr("How shaders read many of the game's textures at once. Turn it off if your driver draws things black. "
+                        + "Shaders are translated again with the change; takes effect on the next start.",
+                        "控制着色器一次读取多张纹理的方式。若驱动导致物体显示为黑色可关闭。更改后着色器会重新翻译，下次启动生效。"),
+                "sin_bindless_arrays", true);
+        flag(tr("Integer vertex attributes", "整数顶点属性"),
+                tr("Integer vertex data (bone indices…) reaches the shader as integers, as on the console. Off: as floats, "
+                        + "for a driver that draws characters wrong with it. Applies to new pipelines.",
+                        "将骨骼索引等整数顶点数据以整数传给着色器（与主机相同）。关闭：以浮点传入，用于开启后角色显示异常的驱动。对新管线生效。"),
+                "sin_entradas_enteras", true);
+        flag(tr("Optimise compute shaders", "优化计算着色器"),
+                tr("Runs the game's compute shaders through spirv-opt before the driver sees them (Qualcomm's driver "
+                        + "miscompiles some without it: the hunter's face skinning).", "在交给驱动前用 spirv-opt 优化游戏的计算着色器（高通驱动不优化时会编译错部分着色器）。") + tr(" Shaders are translated again; takes effect on the next start.", " 着色器会重新翻译，下次启动生效。"),
+                "sin_spirv_opt", true);
+        if (gpu.adreno()) {
+            header(tr("Qualcomm (Adreno)", "高通（Adreno）"));
+            flag(tr("Return after a switch", "switch 后返回"),
+                    tr("A return on a switch's impossible path instead of \"unreachable\", which Qualcomm's driver mishandles.",
+                            "switch 不可达的分支使用 return 代替「unreachable」，高通驱动处理后者有误。") + tr(" Shaders are translated again; takes effect on the next start.", " 着色器会重新翻译，下次启动生效。"),
+                    "sin_return_qualcomm", true);
+            flag(tr("Emulated shuffle", "模拟 shuffle"),
+                    tr("Shuffles with a dynamic index are emulated, as in Eden.", "模拟动态索引的 shuffle 操作，与 Eden 相同。") + tr(" Shaders are translated again; takes effect on the next start.", " 着色器会重新翻译，下次启动生效。"),
+                    "sin_shuffle_qualcomm", true);
+            note(tr("Render pass shortcuts: for flicker that only shows with tiled rendering. Turn on one at a time to "
+                    + "find which one it is. Each costs a little speed. Applies at once.", "用于排查分块渲染时的闪烁。可逐项开启检查，每项都会增加少许开销。立即生效。"));
+            flag(tr("No clears in the pass", "独立执行清除"),
+                    tr("A clear the game asks for is done on its own, not folded into the start of the next render pass.",
+                            "游戏请求清除时单独执行，不并入下一次渲染通道的开头。"),
+                    "sin_clear_diferido", false);
+            flag(tr("Save every image", "保存所有图像"),
+                    tr("Everything a render pass draws is written back, even what the port thinks isn't read again.",
+                            "将每次渲染的结果写回，即使预计不会再次读取也保存。"),
+                    "sin_store_ops", false);
+            flag(tr("Full render area", "使用完整渲染区域"),
+                    tr("Each render pass covers the whole image, not just the part that's drawn.", "每个渲染通道覆盖整张图像。"),
+                    "sin_area", false);
+        }
+        if (gpu.mali()) {
+            header(tr("Mali", "Mali"));
+            flag(tr("Return after a switch", "switch 后返回"),
+                    tr("The same fix for ARM's driver and PanVK.", "在 ARM 和 PanVK 驱动上使用相同的返回处理。") + tr(" Shaders are translated again; takes effect on the next start.", " 着色器会重新翻译，下次启动生效。"),
+                    "no_return_mali", true);
+            flag(tr("Mali subgroup workaround", "Mali 子组兼容"),
+                    tr("On GPUs whose subgroups are smaller than the Switch's 32 (Mali: 16), translate shaders without subgroup "
+                            + "operations, as the MH Rise port needs. MH Stories 2 doesn't seem to, and it's slower, so off. "
+                            + "Shaders are translated again; takes effect on the next start.",
+                            "在子组小于 Switch 的 32 的 GPU 上（Mali 为 16），翻译着色器时不使用子组操作（MH Rise 移植版需要）。MH Stories 2 似乎不需要，且会更慢，因此默认关闭。着色器会重新翻译，下次启动生效。"),
+                    "mali_subgroups", false);
+            flag(tr("Quad swaps for derivatives", "导数用四元组交换"),
+                    tr("Even without subgroups, the game's screen-space derivatives use quad swaps (cheap and exact). Off: "
+                            + "emulated, for a driver that gets them wrong.", "即使不使用子组，游戏的屏幕空间导数仍使用四元组交换（开销低且精确）。关闭：模拟实现，用于处理有误的驱动。") + tr(" Shaders are translated again; takes effect on the next start.", " 着色器会重新翻译，下次启动生效。"),
+                    "no_quad_derivatives", true);
+        }
+        header(tr("Buffers", "缓冲区"));
+        flag(tr("Guarded buffer reads", "保护缓冲区读取"),
+                tr("Reads past the end of a buffer give 0, as on the Switch, instead of whatever memory is there (Mali can "
+                        + "fault on those and drop a frame's work). Costs some speed; off unless something goes black. Takes "
+                        + "effect on the next start.",
+                        "越过缓冲区末尾的读取返回 0（与 Switch 相同），而不是读取任意内存（Mali 可能因此出错并丢弃一帧的工作）。会降低一些性能；除非出现黑屏，否则保持关闭。下次启动生效。"),
+                "robusto", false);
+    }
+
     private void buildDebug() {
         header(tr("Debug", "调试"));
         flag(tr("Verbose log", "详细日志"),
@@ -801,18 +888,6 @@ final class SettingsMenu {
                         + "log), without the rest of the detailed log. Turn it on, play a minute where it's slow, and send "
                         + "the report.", "每 10 秒将 CPU 与 GPU 耗时分布写入日志（「perfil」与「[os] threads」行），不含其他详细日志。开启后在较慢的位置游玩一分钟再保存报告即可。"),
                 "perf_stats", false);
-        flag(tr("Mali subgroup workaround", "Mali 子组兼容"),
-                tr("On GPUs whose subgroups are smaller than the Switch's 32 (Mali: 16), translate shaders without subgroup "
-                        + "operations, as the MH Rise port needs. MH Stories 2 doesn't seem to, and it's slower, so off. "
-                        + "Shaders are translated again; takes effect on the next start.",
-                        "在子组小于 Switch 的 32 的 GPU 上（Mali 为 16），翻译着色器时不使用子组操作（MH Rise 移植版需要）。MH Stories 2 似乎不需要，且会更慢，因此默认关闭。着色器会重新翻译，下次启动生效。"),
-                "mali_subgroups", false);
-        flag(tr("Guarded buffer reads", "保护缓冲区读取"),
-                tr("Reads past the end of a buffer give 0, as on the Switch, instead of whatever memory is there (Mali can "
-                        + "fault on those and drop a frame's work). Costs some speed; off unless something goes black. Takes "
-                        + "effect on the next start.",
-                        "越过缓冲区末尾的读取返回 0（与 Switch 相同），而不是读取任意内存（Mali 可能因此出错并丢弃一帧的工作）。会降低一些性能；除非出现黑屏，否则保持关闭。下次启动生效。"),
-                "robusto", false);
         header(tr("Bug report", "问题报告"));
         note(tr("Stand where the problem shows, tap Capture this frame, wait a few seconds, then Save the bug report and "
                 + "send the zip from your Download folder.", "在能看到问题的位置点「捕获当前帧」，稍等几秒，再保存错误报告。压缩包位于下载目录。"));
@@ -1709,7 +1784,7 @@ final class SettingsMenu {
         "lsfg_sin_guarda", "sin_sombras", "sin_sombras_dinamicas", "sombras_media", "sombras_baja", "texturas_media", "texturas_baja", "resolution_240", "resolution_360", "resolution_432", "resolution_480",
         "resolution_576", "resolution_648", "resolution_720", "dynres_standard", "dynres_wide", "sin_precalentado", "sin_pipelines_async", "pipeline_threads_1", "pipeline_threads_2",
         "pipeline_threads_3", "pipeline_threads_6", "async_present", "gpu_unswizzle", "no_shader_record", "no_shader_warmup",
-        "migas", "capture_button", "short_subgroups", "no_robust", "perf_stats", "sin_prepase", "no_bcat", "mali_subgroups", "robusto", "aspect_4_3", "aspect_21_9", "aspect_16_10", "aspect_stretch", "hud_stretch", "hud_spread", "no_bc_astc", "bc_on_cpu", "sync_astc", "astc_cache_in_data_folder", "barreras_justas", "barrier_bits", "sin_aplazar_graficos", "no_adpf", "low_memory", "memory_saver", "sin_bindless_arrays",
+        "migas", "capture_button", "no_quad_derivatives", "no_return_mali", "sin_area", "sin_store_ops", "sin_clear_diferido", "sin_shuffle_qualcomm", "sin_return_qualcomm", "sin_spirv_opt", "sin_entradas_enteras", "short_subgroups", "no_robust", "perf_stats", "sin_prepase", "no_bcat", "mali_subgroups", "robusto", "aspect_4_3", "aspect_21_9", "aspect_16_10", "aspect_stretch", "hud_stretch", "hud_spread", "no_bc_astc", "bc_on_cpu", "sync_astc", "astc_cache_in_data_folder", "barreras_justas", "barrier_bits", "sin_aplazar_graficos", "no_adpf", "low_memory", "memory_saver", "sin_bindless_arrays",
         "sin_afinidad", "video_hw", "registro", "botones_xbox",
         "botones_retro", "sin_fps", TV_MODE, SYSTEM_BARS,
     };

@@ -43,6 +43,7 @@
 #include "nnsdk/nvn/res_probe.h"
 #include "nnsdk/os.h"
 #include "nnsdk/watch.h"
+#include "nnsdk/nvn/filters.h"
 #include "nnsdk/nvn/fsr.h"
 #include "nnsdk/nvn/hud.h"
 #include "nnsdk/nvn/lsfg/framegen.h"
@@ -17298,8 +17299,13 @@ bool Executor::blit(Texture& presented, const VkRect2D& crop, VkImage dst, VkFor
                              nullptr);
     }
     const bool same_size = viewport.width == out.width && viewport.height == out.height;
-    if (fsr_ok && !same_size && x0 == 0 && y0 == 0 &&
-        fsr::record(cmd, view(t, present_view, false), size, viewport, dst, format, out, easu, at))
+    // Graphics → Picture filter (filters.h), when one is chosen: FSR and the blit take its copy, an RGBA8 UNORM picture
+    // of the same bits the screen gets (an sRGB window is read through its UNORM view: the filter works on the encoded
+    // values, as the presets expect, and its copy then goes out as it is).
+    VkImage src_image = t.image;
+    VkImageView src_view = view(t, present_view, false);
+    if (filters::apply(cmd, src_view, raw_info ? raw_info->vk : t.vk_format, size, src_image, src_view)) raw_info = nullptr;
+    if (fsr_ok && !same_size && x0 == 0 && y0 == 0 && fsr::record(cmd, src_view, size, viewport, dst, format, out, easu, at))
         return true;
     if (raw_info && fsr::blit_encoded(cmd, t.image, raw_info->vk, size, VkRect2D{{x0, y0}, viewport}, dst, out, at)) return true;
     VkImageBlit b{};
@@ -17309,7 +17315,7 @@ bool Executor::blit(Texture& presented, const VkRect2D& crop, VkImage dst, VkFor
     b.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
     b.dstOffsets[0] = {at.x, at.y, 0};
     b.dstOffsets[1] = {at.x + static_cast<int32_t>(out.width), at.y + static_cast<int32_t>(out.height), 1};
-    vkCmdBlitImage(cmd, t.image, VK_IMAGE_LAYOUT_GENERAL, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b,
+    vkCmdBlitImage(cmd, src_image, VK_IMAGE_LAYOUT_GENERAL, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b,
                    VK_FILTER_LINEAR);
     return true;
 }
