@@ -143,6 +143,7 @@ target_link_options(nnsdk PRIVATE -Wl,--exclude-libs,ALL)
 add_library(loader_core OBJECT
   src/loader/run.cpp
   src/loader/game_window.cpp
+  src/loader/model_detail.cpp
   src/loader/nso.cpp
   src/loader/imports.cpp
   src/loader/crash.cpp

@@ -417,6 +417,16 @@ final class SettingsMenu {
                         + "it everywhere.", "各向异性过滤让倾斜视角下的地面和墙面纹理保持清晰。16x 为默认；4x 略轻；关闭为主机原画面。对新加载的纹理生效，重启游戏后全部生效。"),
                 new String[] {"16x", "4x", tr("Off", "关")}, new String[] {null, "af_4x", "sin_af"});
         if (gpu == null) gpu = GpuInfo.read(folder);
+        header(tr("Detail", "细节"));
+        exclusive(tr("Model detail distance", "模型细节距离"),
+                tr("How far from the camera models keep their full detail before the game swaps in its simpler versions "
+                        + "(monsters, people, buildings, rocks, trees). This game has no other draw distance: models are "
+                        + "loaded with the area and only hidden when off screen, so this is where distant things pop. "
+                        + "Farther costs GPU in open areas; nearer is lighter for weak phones. Takes effect on the next start.",
+                        "模型在距离镜头多远时仍保持完整细节，超出后游戏会换成简化模型（怪物、人物、建筑、岩石、树木）。本作没有其他绘制距离：模型随区域加载，只在画面外时隐藏，因此远处物体的突变就发生在这里。更远在开阔区域会增加 GPU 负担；更近适合弱机。下次启动生效。"),
+                new String[] {tr("Default", "默认"), tr("Near (½×)", "近（½×）"), tr("Nearer (0.8×)", "较近（0.8×）"),
+                        tr("Far (1.6×)", "远（1.6×）"), tr("Farther (2×)", "更远（2×）"), tr("Farthest (4×)", "最远（4×）")},
+                new String[] {null, "lod_x05", "lod_x08", "lod_x16", "lod_x2", "lod_x4"});
         header(tr("Textures", "纹理"));
         exclusive(tr("Texture quality", "纹理质量"),
                 tr("How sharp the game's textures are up close. Medium and Low skip their largest one or two sizes (never "
@@ -1784,7 +1794,7 @@ final class SettingsMenu {
         "lsfg_sin_guarda", "sin_sombras", "sin_sombras_dinamicas", "sombras_media", "sombras_baja", "texturas_media", "texturas_baja", "resolution_240", "resolution_360", "resolution_432", "resolution_480",
         "resolution_576", "resolution_648", "resolution_720", "dynres_standard", "dynres_wide", "sin_precalentado", "sin_pipelines_async", "pipeline_threads_1", "pipeline_threads_2",
         "pipeline_threads_3", "pipeline_threads_6", "async_present", "gpu_unswizzle", "no_shader_record", "no_shader_warmup",
-        "migas", "capture_button", "no_quad_derivatives", "no_return_mali", "sin_area", "sin_store_ops", "sin_clear_diferido", "sin_shuffle_qualcomm", "sin_return_qualcomm", "sin_spirv_opt", "sin_entradas_enteras", "short_subgroups", "no_robust", "perf_stats", "sin_prepase", "no_bcat", "mali_subgroups", "robusto", "aspect_4_3", "aspect_21_9", "aspect_16_10", "aspect_stretch", "hud_stretch", "hud_spread", "no_bc_astc", "bc_on_cpu", "sync_astc", "astc_cache_in_data_folder", "barreras_justas", "barrier_bits", "sin_aplazar_graficos", "no_adpf", "low_memory", "memory_saver", "sin_bindless_arrays",
+        "migas", "capture_button", "lod_x05", "lod_x08", "lod_x16", "lod_x2", "lod_x4", "no_quad_derivatives", "no_return_mali", "sin_area", "sin_store_ops", "sin_clear_diferido", "sin_shuffle_qualcomm", "sin_return_qualcomm", "sin_spirv_opt", "sin_entradas_enteras", "short_subgroups", "no_robust", "perf_stats", "sin_prepase", "no_bcat", "mali_subgroups", "robusto", "aspect_4_3", "aspect_21_9", "aspect_16_10", "aspect_stretch", "hud_stretch", "hud_spread", "no_bc_astc", "bc_on_cpu", "sync_astc", "astc_cache_in_data_folder", "barreras_justas", "barrier_bits", "sin_aplazar_graficos", "no_adpf", "low_memory", "memory_saver", "sin_bindless_arrays",
         "sin_afinidad", "video_hw", "registro", "botones_xbox",
         "botones_retro", "sin_fps", TV_MODE, SYSTEM_BARS,
     };
