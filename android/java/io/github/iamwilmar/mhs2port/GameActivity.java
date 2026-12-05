@@ -130,7 +130,35 @@ public final class GameActivity extends NativeActivity implements TouchPad.Host 
         pad.setRedrawFps(touchFps());
         // The game's window has to be there to hang the panel on: after the first pass through the queue.
         getWindow().getDecorView().post(this::showPad);
+        applyRefreshRate();
         showSaveMessage();
+    }
+
+    // Frame generation with a target (Settings → Frame generation → Target) needs refreshes to show its pictures on:
+    // Android gives a game's window 60 Hz unless it asks, and at 60 Hz 25 real fps can't become more than 50. So with
+    // a target the window asks for the fastest mode at the screen's own size (90 or 120 Hz), and for the default again
+    // without one.
+    void applyRefreshRate() {
+        File folder = SettingsMenu.gameFolder(this);
+        boolean fast = Ini.fileOn(folder, "lsfg") && (Ini.fileOn(folder, "fg_target_60")
+                || Ini.fileOn(folder, "fg_target_90") || Ini.fileOn(folder, "fg_target_120"));
+        android.view.Display display = getWindowManager().getDefaultDisplay();
+        if (display == null) return;
+        android.view.Display.Mode now = display.getMode();
+        int id = 0;
+        if (fast) {
+            float best = 0;
+            for (android.view.Display.Mode mode : display.getSupportedModes())
+                if (mode.getPhysicalWidth() == now.getPhysicalWidth() && mode.getPhysicalHeight() == now.getPhysicalHeight()
+                        && mode.getRefreshRate() > best) {
+                    best = mode.getRefreshRate();
+                    id = mode.getModeId();
+                }
+        }
+        WindowManager.LayoutParams attrs = getWindow().getAttributes();
+        if (attrs.preferredDisplayModeId == id) return;
+        attrs.preferredDisplayModeId = id;
+        getWindow().setAttributes(attrs);
     }
 
     private static final String[] EXIT_REASONS = {"unknown", "the game closed itself", "killed by a signal",
@@ -358,6 +386,7 @@ public final class GameActivity extends NativeActivity implements TouchPad.Host 
         applyPad();
         pad.setRedrawFps(touchFps());
         pad.invalidate();
+        applyRefreshRate();
     }
 
     void startEditing() {

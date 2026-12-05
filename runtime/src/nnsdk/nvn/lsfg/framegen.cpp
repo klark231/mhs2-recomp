@@ -12,7 +12,7 @@
 // FIFO pone uno por vsync: G y luego N, dos por cada 33,3 ms. El ritmo del juego no cambia (una llamada a
 // nvn::present por frame real), así que su lógica sigue a 30.
 //
-// Interruptores (flags.h): <datos>/lsfg enciende; <datos>/lsfg_sin_guarda quita la guarda de carga;
+// Interruptores (flags.h): <datos>/lsfg enciende; <datos>/lsfg_guarda enciende la guarda de carga (apagada por defecto, como Rise);
 // <datos>/lsfg_flujo_50 / lsfg_flujo_100 el flujo óptico a la mitad / entero (por defecto un cuarto); <datos>/lsfg_media
 // el modo rendimiento de Lossless Scaling (la cadena a 3/4); <datos>/lsfg_fp32 fuerza los shaders FP32 (se mira al
 // compilar, una vez por sesión). From the MH Rise port: <datos>/fg_builtin, the port's own generator (motion.h) instead of
@@ -78,7 +78,6 @@ std::string data_path(const char* name) {
 // Adaptive frame generation (Settings → Frame generation → Target, fg_target_60/90/120): up to kMaxExtra more pictures
 // between a pair, each its own submit and present, after the first (the Slot's own)
 constexpr int kMaxExtra = 2;
-constexpr int kTargetFrames = 15;  // real frames a new multiplier has to hold before it's used (no flip-flopping)
 struct Extra {
     VkCommandBuffer cmd = VK_NULL_HANDLE, blit = VK_NULL_HANDLE;
     VkSemaphore acquired = VK_NULL_HANDLE, rendered = VK_NULL_HANDLE;
@@ -102,7 +101,10 @@ public:
     uint64_t generated() const { return total_generated_; }  // desde el arranque (las estadísticas se reinician)
     // Lo que le cuesta a la GPU un frame generado (media móvil, ns) mientras LSFG está encendido; 0 apagado.
     int64_t reserved_ns() const {
-        return enabled_ ? std::max<int64_t>(cost_ns_.load(std::memory_order_relaxed), 6000000) * (multiplier_ - 1) : 0;
+        return enabled_ ? static_cast<int64_t>(
+                              static_cast<double>(std::max<int64_t>(cost_ns_.load(std::memory_order_relaxed), 6000000)) *
+                              (rate_ - 1.0))
+                        : 0;
     }
     int64_t spacing_ns() const { return spacing_ns_; }
     int64_t last_present_ns() const { return last_present_ns_; }
@@ -129,9 +131,11 @@ private:
     bool wait_generations(uint64_t timeout_ns);
     int64_t refresh_ns(const Window& w);
     void present_extras(Window& w, Slot& s, uint64_t n, int m, int64_t first_ns);
-    int multiplier_ = 2, wanted_ = 2, wanted_frames_ = 0;  // pictures per real frame, the real one included
+    int multiplier_ = 2;  // pictures for this real frame, the real one included
+    double rate_ = 2.0, carry_ = 0.0, logged_rate_ = 0.0;  // adaptive: the fractional multiplier, and what's left of it
     float chain_time_ = 0.5f;
     int64_t spacing_ns_ = 16666667, refresh_ns_ = 0;
+    int refresh_age_ = 0;
     VkSwapchainKHR refresh_of_ = VK_NULL_HANDLE;
 
     enum class State { Off, Waiting, Ready, Failed };
@@ -521,14 +525,14 @@ void FrameGen::log_stats(Clock::time_point now) {
     if (secs < 5.0) return;
     if (NVN_FLAG("registro") || NVN_FLAG("perf_stats")) {  // DEPURACIÓN
         if (gpu_n_)
-            NVN_LOG("lsfg: %.1f fps reales, %u generados (%dx); sin generar: %u calentando, %u guarda (%u saltos), %u tirón, "
+            NVN_LOG("lsfg: %.1f fps reales, %u generados (%.1fx); sin generar: %u calentando, %u guarda (%u saltos), %u tirón, "
                     "%u ritmo, %u GPU ocupada, %u sin imagen; GPU %.2f ms de media (máx %.2f)\n",
-                    real_ / secs, generated_, multiplier_, warming_, skip_guard_, trips_, skip_hold_, skip_pace_, skip_busy_,
+                    real_ / secs, generated_, rate_, warming_, skip_guard_, trips_, skip_hold_, skip_pace_, skip_busy_,
                     skip_image_, gpu_sum_ / gpu_n_, gpu_max_);
         else
-            NVN_LOG("lsfg: %.1f fps reales, %u generados (%dx); sin generar: %u calentando, %u guarda (%u saltos), %u tirón, "
+            NVN_LOG("lsfg: %.1f fps reales, %u generados (%.1fx); sin generar: %u calentando, %u guarda (%u saltos), %u tirón, "
                     "%u ritmo, %u GPU ocupada, %u sin imagen\n",
-                    real_ / secs, generated_, multiplier_, warming_, skip_guard_, trips_, skip_hold_, skip_pace_, skip_busy_,
+                    real_ / secs, generated_, rate_, warming_, skip_guard_, trips_, skip_hold_, skip_pace_, skip_busy_,
                     skip_image_);
     }
     stats_start_ = now;
@@ -683,7 +687,7 @@ void FrameGen::present(Window& w, Texture* t) {
     // Performance mode (lsfg_media): Lossless Scaling's chain at 3/4 of the picture. Only for it: the built-in
     // generator is light enough at full size, and makes its flows at a fraction of it anyway (flow).
     const bool reduced = NVN_FLAG("lsfg_media") && !want_builtin();
-    const bool guarded = !NVN_FLAG("lsfg_sin_guarda");
+    const bool guarded = NVN_FLAG("lsfg_guarda");
     if (!enabled_) {
         enabled_ = true;
         stats_start_ = now;
@@ -731,31 +735,40 @@ void FrameGen::present(Window& w, Texture* t) {
     // The pace the presenter keeps (window.cpp: the FPS limit, or the game's own MaxFps): 30 or slower. A 40 or 60 that
     // falls behind is still too fast to double on a 60 Hz screen (and generating there made it flicker on and off,
     // slowing the real frames each time)
-    // Adaptive (a target): as many pictures per real frame as reach it, as far as the screen's refreshes between two
-    // real frames allow (one picture each) and 4 at most; it has to hold for kTargetFrames before it changes. Without a
-    // target, 2x at 30 fps as always.
+    // Adaptive (a target), as Lossless Scaling's adaptive mode does it: the multiplier is a fraction, target / real fps
+    // (25 real fps and a 60 target is 2.4x), and the real frames take turns: an accumulator gives each one 2 or 3
+    // pictures (2, 2, 3, 2, 3...) so that on average the screen gets the target. It can't go past the screen's refresh
+    // rate (one picture each refresh) nor 4x. Without a target, 2x at 30 fps as always.
     const int target = NVN_FLAG("fg_target_120") ? 120 : NVN_FLAG("fg_target_90") ? 90 : NVN_FLAG("fg_target_60") ? 60 : 0;
     const int64_t vblank = refresh_ns(w);
-    // The real frames' pace is the limiter's (window.cpp: Settings → FPS limit), not the measured one: every picture
-    // shown costs a refresh, so with m of them per real frame the game can't go faster than m refreshes each, and a
-    // multiplier taken from the measured time fed itself (3x made the real frames slower, which asked for 4x: 14 fps).
-    // With the limit at 60 on a 60 Hz screen there's no refresh to spare, and nothing is generated.
-    const double real_ms = frame_period_ns() / 1e6;
-    const int vblanks = std::max(1, static_cast<int>(real_ms * 1e6 / static_cast<double>(vblank) + 0.25));
-    int want = 2;
-    if (target) want = std::clamp(static_cast<int>(std::lround(target * real_ms / 1000.0)), 1, std::min(vblanks, 1 + kMaxExtra + 1));
-    if (want == multiplier_) {
-        wanted_frames_ = 0;
-    } else if (want != wanted_) {
-        wanted_ = want;
-        wanted_frames_ = 1;
-    } else if (++wanted_frames_ >= kTargetFrames || !target) {
-        if (target) NVN_LOG("lsfg: objetivo %d fps: %dx (%.1f ms por frame real, %d refrescos de %.1f ms)\n", target, want,
-                            real_ms, vblanks, vblank / 1e6);
-        multiplier_ = want;
-        wanted_frames_ = 0;
+    // The real frames' pace: the limiter's (window.cpp: Settings → FPS limit). At a limit of 30 or lower, real frames
+    // that run late (25 fps under a 30 limit) take the measured time, as in Rise: each of them already spans the
+    // refreshes the extra pictures need. At a 60 limit the measured time isn't used: there it fed itself (more pictures
+    // made the real frames slower, which asked for more: 14 fps).
+    const double period_ms = frame_period_ns() / 1e6;
+    const double real_ms = period_ms >= 32.0 ? std::max(period_ms, std::min(ema_, 100.0)) : period_ms;
+    const double refreshes = real_ms * 1e6 / static_cast<double>(vblank);  // a real frame's time, in refreshes
+    const int vblanks = std::max(1, static_cast<int>(refreshes + 0.25));
+    int m = std::min(2, vblanks);
+    if (target && vblanks >= 2) {
+        // Up to the screen (a little under it, or the presents queue up and slow the game down), never under 2x
+        const double most = std::min<double>(1 + kMaxExtra + 1, std::max(2.0, refreshes * 0.98));
+        const double want = std::clamp(target * real_ms / 1000.0, 2.0, most);
+        rate_ = rate_ > 0 ? rate_ + (want - rate_) * 0.05 : want;  // (smoothed: no jumping with every slow frame)
+        rate_ = std::clamp(rate_, 2.0, most);
+        carry_ += rate_;
+        m = std::clamp(static_cast<int>(carry_), 2, 1 + kMaxExtra + 1);
+        carry_ = std::clamp(carry_ - m, 0.0, 0.999);
+        if (std::fabs(rate_ - logged_rate_) >= 0.2) {
+            NVN_LOG("lsfg: objetivo %d fps: %.2fx (%.1f ms por frame real, pantalla %.1f ms)\n", target, rate_, real_ms,
+                    vblank / 1e6);
+            logged_rate_ = rate_;
+        }
+    } else {
+        rate_ = m;
+        carry_ = 0;
     }
-    const int m = std::min(multiplier_, vblanks);
+    multiplier_ = m;
     // With display timing each picture gets its time: evenly between the real ones, on whole refreshes
     // (Without a target, 16.7 ms as before, whatever the screen: on a 120 Hz one the real frame right after the generated
     // one would show the generated one for a quarter of the time)
@@ -905,8 +918,12 @@ bool FrameGen::wait_generations(uint64_t timeout_ns) {
 
 // How long the screen shows each picture (VK_GOOGLE_display_timing's refresh cycle; 60 Hz without it)
 int64_t FrameGen::refresh_ns(const Window& w) {
-    if (w.swapchain != refresh_of_) {
+    // Asked again every 120 presents: the app switches the screen to its fastest mode when a target is set (Settings →
+    // Frame generation), which changes the refresh under the same swapchain
+    if (w.swapchain != refresh_of_ || ++refresh_age_ >= 120) {
+        const int64_t before = w.swapchain == refresh_of_ ? refresh_ns_ : 0;
         refresh_of_ = w.swapchain;
+        refresh_age_ = 0;
         refresh_ns_ = 16666667;
         VkContext* c = vk();
         auto get = c && c->display_timing ? reinterpret_cast<PFN_vkGetRefreshCycleDurationGOOGLE>(
@@ -916,7 +933,8 @@ int64_t FrameGen::refresh_ns(const Window& w) {
         if (get && get(c->device, w.swapchain, &d) == VK_SUCCESS && d.refreshDuration >= 4000000 &&
             d.refreshDuration <= 50000000)
             refresh_ns_ = static_cast<int64_t>(d.refreshDuration);
-        NVN_LOG("lsfg: la pantalla refresca cada %.2f ms (%.0f Hz)\n", refresh_ns_ / 1e6, 1e9 / refresh_ns_);
+        if (std::llabs(refresh_ns_ - before) > 200000)
+            NVN_LOG("lsfg: la pantalla refresca cada %.2f ms (%.0f Hz)\n", refresh_ns_ / 1e6, 1e9 / refresh_ns_);
     }
     return refresh_ns_;
 }

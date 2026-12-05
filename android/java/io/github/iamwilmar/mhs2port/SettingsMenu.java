@@ -717,11 +717,11 @@ final class SettingsMenu {
                     build();  // (Performance mode shows only for Lossless Scaling)
                 });
         exclusive(tr("Target", "目标帧率"),
-                tr("Off: one made-up frame between each two real ones (30 → 60). With a target, as many as it takes to "
-                        + "reach it from the FPS limit (adaptive, like Lossless Scaling's): with the limit at 20, two (60); on a "
-                        + "120 Hz screen up to three. Never above the screen's refresh rate, and each extra frame costs about as much GPU as the "
-                        + "first, so on a busy GPU it can slow the real frames down. Applies at once.",
-                        "关闭时每两帧真实画面之间插入一帧（30 → 60）。设定目标后按需插帧（自适应，类似 Lossless Scaling）：例如 20 帧到 60 帧插入两帧，120 Hz 屏幕最多三帧。不超过屏幕刷新率；每多插一帧 GPU 开销与第一帧相近，GPU 繁忙时可能拖慢真实帧。立即生效。"),
+                tr("Off: one made-up frame between each two real ones (30 → 60). With a target it works like Lossless Scaling's "
+                        + "adaptive mode: as many as it takes to reach it, as a fraction (25 real fps to 60 is 2.4x: real frames "
+                        + "take turns getting 2 or 3). The screen is switched to its fastest refresh rate; it never goes past it. "
+                        + "Each extra frame costs GPU time. Applies at once.",
+                        "关闭：每两帧真实画面之间插入一帧（30 → 60）。设定目标后与 Lossless Scaling 的自适应模式相同：按需插帧，倍数可为小数（真实 25 帧到 60 帧为 2.4 倍，真实帧轮流插入 2 或 3 帧）。屏幕会切换到最高刷新率，且不会超过它。每多插一帧都会占用 GPU。立即生效。"),
                 new String[] {tr("Off (2x)", "关闭（2 倍）"), "60 fps", "90 fps", "120 fps"},
                 new String[] {null, "fg_target_60", "fg_target_90", "fg_target_120"});
         exclusive(tr("Motion quality", "运动质量"),
@@ -736,9 +736,10 @@ final class SettingsMenu {
                             + "little softer. Applies at once.", "Lossless Scaling 的轻量模式：以 3/4 分辨率生成帧，每帧 GPU 开销更低，画面稍软。立即生效。"),
                     "lsfg_media", false);
         flag(tr("Load guard", "负载保护"),
-                tr("Frame generation steps aside for a while when the GPU can't fit it next to the game, then tries again. "
-                        + "Off: always on, even if the game slows down.", "GPU 无法同时承担游戏和帧生成时，帧生成会暂时让开，随后重试。关闭：始终开启，即使游戏变慢。"),
-                "lsfg_sin_guarda", true);
+                tr("Off (like Rise): frame generation keeps going when real frames run late, so the picture stays smooth. "
+                        + "On: it pauses for a few seconds after several late frames to give the game the GPU back.",
+                        "关闭（与 Rise 相同）：真实帧延迟时帧生成继续工作，画面保持流畅。开启：连续数帧延迟后暂停几秒，把 GPU 让给游戏。"),
+                "lsfg_guarda", false);
         header("Lossless Scaling");
         note(GameActivity.losslessDll(activity).isFile() ? tr("Lossless.dll: imported.", "Lossless.dll：已导入。")
                      : lossless ? tr("Lossless.dll: found in Download or the data folder.", "Lossless.dll：已在 Download 或数据文件夹中找到。")
@@ -918,12 +919,8 @@ final class SettingsMenu {
             action(tr("Restart to apply your changes", "重启以应用更改"),
                     tr("Mods with game files were added, removed, or turned on or off: those load when the game starts.",
                             "已添加、移除或启停含游戏资源的 MOD，这些资源在游戏启动时加载。"), activity::restartGame);
-        note(tr("Each mod is a folder in ", "每个 MOD 是 ") + ModFiles.modsDir(folder) + tr(", laid out as for Eden: romfs/ with the "
-                + "game files it replaces (MH Stories 2's are .arc archives under romfs/nativeNXx64/), cheats/ with its "
-                + "cheat files. Switch mods work as they are. PC mods (.arc files in nativePC/ for bootleg-nativepc, or in "
-                + "nativeDX11x64/) are taken onto the same paths: data mods work, texture mods may not (PC texture format). "
-                + "Cheats apply right away; game files the next time the game starts.",
-                " 中的一个目录，结构与 Eden 相同：romfs/ 放替换的游戏文件（MH Stories 2 的 .arc 位于 romfs/nativeNXx64/），cheats/ 放金手指。Switch MOD 可直接使用；PC MOD（nativePC/ 或 nativeDX11x64/ 中的 .arc）会放到相同路径：数据类 MOD 可用，贴图类可能无法正常显示（PC 贴图格式）。金手指立即生效，游戏文件需重启游戏。"));
+        note(tr("Switch mods (romfs/) and PC .arc mods. Game files load on the next start.",
+                "支持 Switch MOD（romfs/）和 PC .arc MOD。游戏文件在下次启动时加载。"));
         action(tr("Add a mod (.zip)", "添加 MOD（.zip）"),
                 tr("A zip with a romfs/, nativeNXx64/, nativePC/ or nativeDX11x64/ folder, or cheats/. Restart to apply its game files.",
                         "含 romfs/、nativeNXx64/、nativePC/、nativeDX11x64/ 或 cheats/ 目录的 ZIP。游戏文件需重启生效。"),
@@ -964,12 +961,8 @@ final class SettingsMenu {
         header(tr("Cheats", "金手指"));
         String buildId = ModFiles.buildId(folder);
         note(buildId != null
-                ? tr("Atmosphere cheats, as in Eden. This game's build ID is ", "使用与 Eden 兼容的 Atmosphère 金手指。游戏的构建 ID 为 ") + buildId
-                        + tr(", so a mod's cheat file is cheats/", "，对应金手指文件为 cheats/") + buildId + tr(".txt. A cheat turned on starts "
-                        + "working within a second and runs 12 times a second, as on the console; the master code of its "
-                        + "file ({...}) runs along with it.", ".txt。开启后约一秒生效，每秒执行 12 次（与主机一致），文件中的主代码（{...}）会同时运行。")
-                : tr("Can't read the game's build ID (the exefs isn't where the setup found it), so no cheats can be listed.",
-                        "无法读取游戏构建 ID（exefs 不在初始设置找到的位置），因此无法列出金手指。"));
+                ? tr("Atmosphere cheats for build ", "Atmosphère 金手指，构建 ID ") + buildId + tr(". They apply at once.", "。立即生效。")
+                : tr("Can't read the game's build ID, so no cheats can be listed.", "无法读取游戏构建 ID，因此无法列出金手指。"));
         if (buildId == null) return;
         action(tr("Add a cheat file (.txt)", "添加金手指文件（.txt）"),
                 tr("Pick a cheat .txt for this version of the game (Atmosphere / Eden format). It goes into a mod of its own, "
@@ -2084,7 +2077,7 @@ final class SettingsMenu {
     private static final String[] SWITCHES = {
         "60fps", "fps_20", "fps_25", "fps_40", "fps_45", "sin_fsr", "af_4x", "sin_af", "no_hud_frametime", "no_hud_cpu",
         "no_hud_gpu", "no_hud_ram", "no_hud_heat", "no_hud_shaders", "lsfg", "lsfg_flujo_50", "lsfg_flujo_100", "lsfg_media",
-        "lsfg_sin_guarda", "sin_sombras", "sin_sombras_dinamicas", "sombras_media", "sombras_baja", "texturas_media", "texturas_baja", "resolution_240", "resolution_360", "resolution_432", "resolution_480",
+        "lsfg_guarda", "sin_sombras", "sin_sombras_dinamicas", "sombras_media", "sombras_baja", "texturas_media", "texturas_baja", "resolution_240", "resolution_360", "resolution_432", "resolution_480",
         "resolution_576", "resolution_648", "resolution_720", "dynres_standard", "dynres_wide", "sin_precalentado", "sin_pipelines_async", "pipeline_threads_1", "pipeline_threads_2",
         "pipeline_threads_3", "pipeline_threads_6", "async_present", "gpu_unswizzle", "no_shader_record", "no_shader_warmup",
         "migas", "capture_button", "capture_button_on", "fg_builtin", "fg_target_60", "fg_target_90", "fg_target_120", "lod_25", "lod_50", "lod_75", "lod_150", "lod_200", "sombras_minima", "sombras_dos_cascadas", "sombras_una_cascada", "sombras_lejanas_alternas", "no_quad_derivatives", "no_return_mali", "sin_area", "sin_store_ops", "sin_clear_diferido", "sin_shuffle_qualcomm", "sin_return_qualcomm", "sin_spirv_opt", "sin_entradas_enteras", "short_subgroups", "no_robust", "perf_stats", "sin_prepase", "mali_subgroups", "robusto", "aspect_4_3", "aspect_21_9", "aspect_16_10", "aspect_stretch", "hud_stretch", "hud_spread", "no_bc_astc", "bc_on_cpu", "sync_astc", "astc_cache_in_data_folder", "barreras_justas", "barrier_bits", "sin_aplazar_graficos", "no_adpf", "low_memory", "memory_saver", "sin_bindless_arrays",
