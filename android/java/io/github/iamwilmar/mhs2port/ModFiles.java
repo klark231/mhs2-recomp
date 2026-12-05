@@ -197,7 +197,7 @@ final class ModFiles {
         return d;
     }
 
-    // A mod from a .zip or .rar (RAR5), as Eden takes it: whatever is under a romfs/ folder (at any depth: the archive may
+    // A mod from a .zip, .rar (RAR5) or .7z, as Eden takes it: whatever is under a romfs/ folder (at any depth: the archive may
     // wrap the mod in a folder of its own, or a title ID folder), a nativeNXx64/ tree on its own (put under romfs/), and
     // cheats/*.txt. PC mods (nativeDX11x64/, nativePC/) go on the same paths, and their .arc archives are made into the
     // Switch game's (ArcPort: decrypted, textures re-laid out, materials' platform hash). Returns what was added; the
@@ -219,18 +219,22 @@ final class ModFiles {
                 got = 0;
                 for (int n; got < head.length && (n = s.read(head, got, head.length - got)) > 0; ) got += n;
             }
-            if (got >= 7 && head[0] == 'R' && head[1] == 'a' && head[2] == 'r' && head[3] == '!') {
-                // RAR: the decoder works on a file
-                rar = new File(work.getParentFile(), work.getName() + ".rar");
+            boolean isRar = got >= 7 && head[0] == 'R' && head[1] == 'a' && head[2] == 'r' && head[3] == '!';
+            if (isRar || (got >= 6 && SevenZip.is7z(head))) {
+                // RAR and 7z: the decoders work on a file
+                rar = new File(work.getParentFile(), work.getName() + ".archive");
                 try (InputStream s = cr.openInputStream(uri)) {
                     if (s == null) throw new IOException("can't open it");
                     Files.copy(s, rar.toPath(), StandardCopyOption.REPLACE_EXISTING);
                 }
-                unpacked = new File(work.getParentFile(), work.getName() + ".rar-files");
+                unpacked = new File(work.getParentFile(), work.getName() + ".files");
                 try {
-                    Rar5.extract(rar, unpacked);
+                    if (isRar) Rar5.extract(rar, unpacked);
+                    else SevenZip.extract(rar, unpacked);
                 } catch (Rar5.RarException e) {
                     throw new IOException(e.getMessage());
+                } catch (OutOfMemoryError e) {
+                    throw new IOException("the archive is too big to unpack here: unpack it and zip it, or copy its folder into mods/");
                 }
                 rar.delete();
                 rar = null;
@@ -245,7 +249,7 @@ final class ModFiles {
                     }
                 }
             } else {
-                throw new IOException("only .zip and .rar (RAR5) archives (unpack a 7z and zip it, or copy its folder into mods/)");
+                throw new IOException("only .zip, .rar (RAR5) and .7z archives");
             }
             if (in.files + in.cheats == 0)
                 throw new IOException("nothing for the game in it (no romfs/, " + NATIVE + "/, nativePC/, nativeDX11x64/ or "
@@ -262,6 +266,7 @@ final class ModFiles {
                 m.append(" (a PC mod: ").append(ported.archives).append(" archive(s) made into the Switch's");
                 if (ported.textures > 0) m.append(", ").append(ported.textures).append(" texture(s)");
                 if (ported.halved > 0) m.append(", ").append(ported.halved).append(" of them at the Switch's half size");
+                if (ported.sounds > 0) m.append(", ").append(ported.sounds).append(" sound(s)");
                 m.append(")");
             } else if (in.pc) {
                 m.append(" (a PC mod, put on the Switch game's paths)");

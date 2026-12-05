@@ -29,6 +29,7 @@ import javax.crypto.spec.SecretKeySpec;
 //    blocks. Capcom also shipped the big ones at half size (the PC's mip 1 is the Switch's mip 0, byte for byte), the
 //    size the game's memory is planned for on the Switch: those lose their top mip here too.
 //  - Materials (rMaterial): the word at 0x10 (the shader package's hash) is the platform's.
+//  - Sounds: MS-ADPCM waves to DSP-ADPCM, and the banks and requests that name them (SoundPort).
 final class ArcPort {
     private ArcPort() {}
 
@@ -39,7 +40,7 @@ final class ArcPort {
 
     /** What a conversion did, for the import message */
     static final class Result {
-        int archives, textures, materials, halved;
+        int archives, textures, materials, halved, sounds;
         final List<String> skipped = new ArrayList<>();  // textures left as they were (with why)
 
         boolean changed() { return archives > 0; }
@@ -88,6 +89,8 @@ final class ArcPort {
         List<byte[]> data = new ArrayList<>(count);
         int[] types = new int[count], flags = new int[count];
         boolean changed = encrypted;
+        List<Integer> waves = new ArrayList<>();
+        List<java.util.concurrent.Future<byte[]>> jobs = new ArrayList<>();
         for (int i = 0; i < count; i++) {
             int e = 8 + i * ENTRY;
             types[i] = h.getInt(e + 128);
@@ -99,8 +102,40 @@ final class ArcPort {
             byte[] ported = null;
             if (types[i] == TEXTURE) ported = texture(file, r, path(arc, e));
             else if (types[i] == MATERIAL) ported = material(file, r);
+            else if (types[i] == SoundPort.WAVE_PC) {
+                // re-encoding is the slow part: on all cores, filled in below
+                final byte[] src = file;
+                waves.add(i);
+                jobs.add(pool().submit(() -> SoundPort.wave(src)));
+                data.add(null);
+                continue;
+            } else if (types[i] == SoundPort.BANK) ported = SoundPort.bank(file);
+            else if (types[i] == SoundPort.REQUEST) ported = SoundPort.request(file);
             changed |= ported != null;
             data.add(ported != null ? ported : file);
+        }
+        for (int j = 0; j < waves.size(); j++) {
+            int i = waves.get(j);
+            byte[] ported;
+            try {
+                ported = jobs.get(j).get();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IOException("stopped");
+            } catch (java.util.concurrent.ExecutionException e) {
+                ported = null;  // a broken wave: kept as it was, below
+            }
+            if (ported != null) {
+                types[i] = SoundPort.WAVE_NX;
+                r.sounds++;
+                changed = true;
+                data.set(i, ported);
+            } else {
+                // not a wave this knows: kept, the archive still loads and that sound may be silent
+                data.set(i, inflate(arc, h.getInt(8 + i * ENTRY + 140), h.getInt(8 + i * ENTRY + 132),
+                        h.getInt(8 + i * ENTRY + 136) & 0x1FFFFFFF));
+                r.skipped.add(path(arc, 8 + i * ENTRY) + " (sound format)");
+            }
         }
         if (!changed) return null;  // a Switch archive already
 
@@ -130,6 +165,20 @@ final class ArcPort {
         out.write(table);
         body.writeTo(out);
         return out.toByteArray();
+    }
+
+    private static java.util.concurrent.ExecutorService pool;
+
+    private static synchronized java.util.concurrent.ExecutorService pool() {
+        if (pool == null) {
+            int n = Math.max(1, Runtime.getRuntime().availableProcessors());
+            pool = java.util.concurrent.Executors.newFixedThreadPool(n, run -> {
+                Thread t = new Thread(run, "ArcPort");
+                t.setDaemon(true);
+                return t;
+            });
+        }
+        return pool;
     }
 
     private static String path(byte[] arc, int e) {

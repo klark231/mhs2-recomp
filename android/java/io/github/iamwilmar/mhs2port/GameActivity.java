@@ -812,7 +812,7 @@ public final class GameActivity extends NativeActivity implements TouchPad.Host 
         start(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
                 .putExtra(Intent.EXTRA_MIME_TYPES, new String[] {"application/zip", "application/x-zip-compressed",
                         "application/vnd.rar", "application/x-rar-compressed", "application/x-rar",
-                        "application/octet-stream"}), IMPORT_MOD);
+                        "application/x-7z-compressed", "application/octet-stream"}), IMPORT_MOD);
     }
 
     void importCheats() {
