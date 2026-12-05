@@ -40,7 +40,7 @@ THE SOFTWARE.
 
 ## ReShade FX compiler
 
-runtime/external/reshadefx: the effect_* sources of ReShade (https://github.com/crosire/reshade), unmodified. Used by
+runtime/external/reshadefx: the effect_* sources of ReShade (https://github.com/crosire/reshade); one change: effect_lexer.cpp reads float literals with strtof (Android has no floating-point std::from_chars). Used by
 runtime/src/nnsdk/nvn/reshade to compile ReShade effects to SPIR-V. BSD 3-Clause:
 
 ```
