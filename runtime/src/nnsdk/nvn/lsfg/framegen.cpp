@@ -19,6 +19,7 @@
 // Lossless Scaling's; fg_target_60 / 90 / 120, adaptive frame generation (as many pictures as reach the target).
 
 #include "nnsdk/nvn/lsfg/framegen.h"
+#include "nnsdk/nvn/filters.h"
 
 #include <pthread.h>
 #include <unistd.h>
@@ -635,13 +636,18 @@ bool FrameGen::record_blit(VkCommandBuffer blit, const Window& w, uint32_t image
         vkCmdPipelineBarrier(blit, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &mb, 0, nullptr, 0,
                              nullptr);
     }
-    if (!fsr::record(blit, out.view, out.extent, out.extent, w.images[image], w.format, rect, true, at)) {
+    // The picture filter, as on the real frames (filters.h): without it generated frames went out unfiltered between
+    // filtered real ones, and the picture flickered at the game's frame rate
+    VkImage src = out.image;
+    VkImageView src_view = out.view;
+    filters::apply_generated(blit, out.view, out.view_format ? out.view_format : out.format, out.extent, src, src_view);
+    if (!fsr::record(blit, src_view, out.extent, out.extent, w.images[image], w.format, rect, true, at)) {
         VkImageBlit region{};
         region.srcSubresource = region.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
         region.srcOffsets[1] = {static_cast<int32_t>(out.extent.width), static_cast<int32_t>(out.extent.height), 1};
         region.dstOffsets[0] = {at.x, at.y, 0};
         region.dstOffsets[1] = {at.x + static_cast<int32_t>(rect.width), at.y + static_cast<int32_t>(rect.height), 1};
-        vkCmdBlitImage(blit, out.image, VK_IMAGE_LAYOUT_GENERAL, w.images[image], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1,
+        vkCmdBlitImage(blit, src, VK_IMAGE_LAYOUT_GENERAL, w.images[image], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1,
                        &region, VK_FILTER_LINEAR);
     }
     hud::record(blit, w.images[image], w.extent, w.format);  // el HUD también en los generados
