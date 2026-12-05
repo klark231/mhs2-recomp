@@ -23,6 +23,7 @@ import android.widget.TextView;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.function.IntConsumer;
@@ -146,7 +147,8 @@ final class SettingsMenu {
 
     private String[] sectionNames() {
         return new String[] {tr("Display", "显示"), tr("Graphics", "图形"), tr("GPU driver", "GPU 驱动"), tr("Frame generation", "帧生成"),
-                tr("Performance", "性能"), tr("Touch controls", "触控"), tr("Controller", "实体手柄"), tr("Saves", "存档"),
+                tr("Performance", "性能"), tr("Touch controls", "触控"), tr("Controller", "实体手柄"), tr("Multiplayer", "多人游戏"),
+                tr("Saves", "存档"),
                 tr("Mods & cheats", "MOD 与金手指"), tr("Debug", "调试")};
     }
 
@@ -180,10 +182,139 @@ final class SettingsMenu {
             case 4: buildPerformance(); break;
             case 5: buildTouch(); break;
             case 6: buildController(); break;
-            case 7: buildSaves(); break;
-            case 8: buildMods(); break;
+            case 7: buildMultiplayer(); break;
+            case 8: buildSaves(); break;
+            case 9: buildMods(); break;
             default: buildDebug(); break;
         }
+    }
+
+    // Local Play over the internet (runtime/src/nnsdk/ldn.cpp): hubs created in the game's Local Play are listed on the
+    // hub servers, and the game's hub search shows theirs. Saved as plain text files in the game folder: hub_servers (one
+    // per line, "#" in front for one switched off, "off" for none), hub_key, hub_hosts and hub_port. Read when a hub is
+    // created or searched for, so changes apply without a restart. Not the MHGU hub servers: their owners asked for
+    // other games' hubs to stay off them.
+    private static final String[] DEFAULT_SERVERS = {"meoli.viewdns.net"};
+    private static final String RETIRED_SERVER = "morerokk-mhgurecomp-ldnserver.duckdns.org";
+
+    private List<String> lines(String name) {
+        List<String> out = new ArrayList<>();
+        if (folder == null) return out;
+        try {
+            for (String l : Files.readAllLines(new File(folder, name).toPath())) {
+                l = l.trim();
+                if (!l.isEmpty()) out.add(l);
+            }
+        } catch (IOException ignored) {
+            // (not there yet)
+        }
+        return out;
+    }
+
+    private void writeLines(String name, List<String> list) {
+        if (folder == null) return;
+        try {
+            Files.write(new File(folder, name).toPath(), (String.join("\n", list) + "\n").getBytes());
+        } catch (IOException ignored) {
+            // (storage refused: the row shows the old value)
+        }
+    }
+
+    private List<String> servers() {
+        List<String> l = lines("hub_servers");
+        if (l.isEmpty()) return new ArrayList<>(Arrays.asList(DEFAULT_SERVERS));
+        if (l.size() == 1 && l.get(0).equals("off")) return new ArrayList<>();
+        l.removeIf(x -> x.replace("#", "").trim().startsWith(RETIRED_SERVER));  // (an older list saved with it)
+        return l;
+    }
+
+    private void ask(String title, String guide, String initial, int max, java.util.function.Consumer<String> done) {
+        new TextPrompt(activity, chinese).show(title, guide, initial, "", 0, max, false, false, text -> {
+            if (text != null) done.accept(text.trim());
+            build();
+        });
+    }
+
+    private void buildMultiplayer() {
+        note(tr("Local Play (local wireless co-op and versus) over the internet: a room you create in the game's local play is "
+                + "listed on the hub servers below, and searching shows the ones there. Only MH Stories 2 players are "
+                + "listed (not MH Rise's or MHGU's). No port forwarding needed.", "通过互联网使用「本地通信」（本地合作与对战）：在游戏中创建的房间会发布到下列服务器，搜索时显示服务器上的房间。只显示《物语2》的玩家（不含《崛起》与 MHGU），无需端口转发。"));
+        header(tr("Matchmaking", "匹配"));
+        List<String> key = lines("hub_key");
+        row(tr("Matchmaking key", "匹配密钥"), key.isEmpty() ? tr("None", "无") : "••••",
+                tr("Players who enter the same key only see each other's rooms. Empty: public, seen by everyone without a key. "
+                        + "Only a hash of it is sent.", "使用相同密钥的玩家只能看到彼此的房间。留空参与公开匹配。仅发送密钥的哈希值。"),
+                v -> ask(tr("Matchmaking key", "匹配密钥"), tr("Empty for public rooms", "公开匹配请留空"), key.isEmpty() ? "" : key.get(0), 64, text -> {
+                    if (text.isEmpty()) new File(folder, "hub_key").delete();
+                    else writeLines("hub_key", Arrays.asList(text));
+                }), false);
+
+        header(tr("Hub servers", "联机服务器"));
+        List<String> list = servers();
+        if (list.isEmpty()) note(tr("No hub servers: only the search hosts below.", "没有服务器，仅使用下方的直连主机。"));
+        else note(tr("Tap a server to switch it on or off, or to remove it. Rooms are listed on, and searched for in, every "
+                + "server that's on.", "点按服务器可启用、停用或移除。房间会在所有已启用的服务器上发布和搜索。"));
+        for (int i = 0; i < list.size(); i++) {
+            final int k = i;
+            final boolean on = !list.get(i).startsWith("#");
+            final String name = on ? list.get(i) : list.get(i).substring(1).trim();
+            row(name, (on ? tr("On", "开") : tr("Off", "关")) + "  ▾", tr("On: rooms are listed and searched for here. Off: kept in the list, "
+                    + "not used.", "开启后在此发布和搜索房间；关闭后保留地址。"), v -> dropDown(name, new String[] {tr("On", "开"), tr("Off", "关"), tr("Remove", "移除")}, on ? 0 : 1, pick -> {
+                        List<String> l = servers();
+                        if (k >= l.size()) return;
+                        if (pick == 2) l.remove(k);
+                        else l.set(k, pick == 0 ? name : "#" + name);
+                        writeLines("hub_servers", l.isEmpty() ? Arrays.asList("off") : l);
+                        build();
+                    }), false);
+        }
+        action(tr("Add hub server", "添加联机服务器"), tr("A hub server's address: name or IP, and :port if it isn't 39510.", "输入服务器域名或 IP。端口不是 39510 时请附加端口号。"),
+                () -> ask(tr("Add hub server", "添加联机服务器"), tr("host or host:port", "主机或主机:端口"), "", 128, text -> {
+                    if (text.isEmpty() || text.startsWith("#")) return;
+                    List<String> l = servers();
+                    if (!l.contains(text) && !l.contains("#" + text)) l.add(text);
+                    writeLines("hub_servers", l);
+                }));
+        action(tr("Restore the default server", "恢复默认服务器"), tr("Back to the list it comes with: ", "恢复预置服务器列表：") + String.join(", ", DEFAULT_SERVERS) + ".",
+                () -> {
+                    new File(folder, "hub_servers").delete();
+                    build();
+                });
+
+        header(tr("Direct connections", "直接连接"));
+        List<String> here = GameActivity.localAddresses();
+        note(tr("On the same Wi-Fi or hotspot, phones find each other's rooms by themselves (with the same matchmaking key). "
+                        + "If one doesn't show up, add the other phone's address below.", "在同一 Wi-Fi 或热点下，手机会自动找到彼此的房间（需相同匹配密钥）。若找不到，请在下方添加另一台手机的地址。")
+                + (here.isEmpty() ? "" : tr(" This phone: ", " 本机地址：") + String.join(", ", here)));
+        List<String> hosts = lines("hub_hosts");
+        for (int i = 0; i < hosts.size(); i++) {
+            final int k = i;
+            row(hosts.get(i), tr("Remove", "移除"), tr("Tap to remove this host.", "点按移除此主机。"), v -> {
+                List<String> l = lines("hub_hosts");
+                if (k < l.size()) l.remove(k);
+                writeLines("hub_hosts", l);
+                build();
+            }, false);
+        }
+        action(tr("Add search host", "添加搜索主机"), tr("Another phone's address (IP, or IP:port) to look for its room directly: one the "
+                + "search doesn't find by itself, or one elsewhere with its port forwarded.", "输入另一台设备的 IP 或 IP:端口以直接搜索其房间：用于自动搜索找不到的设备，或已配置端口转发的远程设备。"), () -> ask(tr("Add search host", "添加搜索主机"), tr("IP or IP:port", "IP 或 IP:端口"), "", 128, text -> {
+                    if (text.isEmpty()) return;
+                    List<String> l = lines("hub_hosts");
+                    if (!l.contains(text)) l.add(text);
+                    writeLines("hub_hosts", l);
+                }));
+        List<String> port = lines("hub_port");
+        String portNow = port.isEmpty() ? "39510" : port.get(0);
+        row(tr("Port", "端口"), portNow.equals("0") ? tr("Off", "关") : portNow,
+                tr("The TCP port a room you create listens on for direct connections (0: off). Hub servers don't need it.", "直连时本机房间监听的 TCP 端口，0 表示关闭。使用联机服务器时无需设置。"),
+                v -> ask(tr("Port", "端口"), tr("1-65535, or 0 for off", "1 至 65535，0 表示关闭"), portNow, 5, text -> {
+                    try {
+                        int p = Integer.parseInt(text);
+                        if (p >= 0 && p <= 65535) writeLines("hub_port", Arrays.asList(Integer.toString(p)));
+                    } catch (NumberFormatException ignored) {
+                        // (not a number: unchanged)
+                    }
+                }), false);
     }
 
     // ---- Saves (SaveFiles, SteamSave; as the MH Rise port's) --------------------------------------------------------------

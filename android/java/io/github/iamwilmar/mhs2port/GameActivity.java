@@ -108,6 +108,23 @@ public final class GameActivity extends NativeActivity implements TouchPad.Host 
         if (pad != null) pad.setPadConnected(controllerConnected() != null);
     }
 
+    private android.net.wifi.WifiManager.MulticastLock lanLock;
+
+    // This phone's addresses on its local networks (Wi-Fi, its hotspot, Ethernet), for the Multiplayer settings
+    static java.util.List<String> localAddresses() {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        try {
+            for (java.net.NetworkInterface i : java.util.Collections.list(java.net.NetworkInterface.getNetworkInterfaces())) {
+                if (!i.isUp() || i.isLoopback()) continue;
+                for (java.net.InetAddress a : java.util.Collections.list(i.getInetAddresses()))
+                    if (a instanceof java.net.Inet4Address && a.isSiteLocalAddress()) out.add(a.getHostAddress());
+            }
+        } catch (java.net.SocketException | RuntimeException ignored) {
+            // (none to show)
+        }
+        return out;
+    }
+
     @Override
     protected void onCreate(Bundle state) {
         noteLastExit();  // (before the game starts and opens its log)
@@ -127,6 +144,18 @@ public final class GameActivity extends NativeActivity implements TouchPad.Host 
         pad.setPadConnected(controllerConnected() != null);
         inputs = (InputManager) getSystemService(Context.INPUT_SERVICE);
         if (inputs != null) inputs.registerInputDeviceListener(padListener, new Handler(Looper.getMainLooper()));
+        // Local Play on the same Wi-Fi: phones find each other's rooms with a broadcast (ldn.cpp), which some phones' Wi-Fi
+        // drops to save power unless an app holds this while it needs them
+        try {
+            android.net.wifi.WifiManager wifi = (android.net.wifi.WifiManager) getApplicationContext().getSystemService(WIFI_SERVICE);
+            if (wifi != null) {
+                lanLock = wifi.createMulticastLock("mhs2port-local-play");
+                lanLock.setReferenceCounted(false);
+                lanLock.acquire();
+            }
+        } catch (RuntimeException e) {
+            lanLock = null;  // (without it the search still asks the addresses typed in)
+        }
         pad.setRedrawFps(touchFps());
         // The game's window has to be there to hang the panel on: after the first pass through the queue.
         getWindow().getDecorView().post(this::showPad);
@@ -355,6 +384,7 @@ public final class GameActivity extends NativeActivity implements TouchPad.Host 
     @Override
     protected void onDestroy() {
         if (inputs != null) inputs.unregisterInputDeviceListener(padListener);
+        if (lanLock != null && lanLock.isHeld()) lanLock.release();
         if (shown) {
             try {
                 getWindowManager().removeViewImmediate(pad);
