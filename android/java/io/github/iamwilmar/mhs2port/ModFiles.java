@@ -24,8 +24,9 @@ import java.util.zip.ZipInputStream;
 // cheats.cpp). A folder whose name starts with '#' is turned off. MH Stories 2 is an MT Framework game: its files are
 // .arc archives (and a few loose ones) under nativeNXx64/ in the romfs, so a Switch mod is that tree with the .arc files
 // it replaces. A PC mod is the same kind of tree under nativeDX11x64/ (or nativePC/, for Stracker's bootleg-nativepc,
-// which layers .arc files over the PC game's by the same relative paths): it's taken onto nativeNXx64/ as well. Its data
-// (tables, text, models) is the same format; its textures are the PC's, so a texture mod may not show right.
+// which layers .arc files over the PC game's by the same relative paths): it's taken onto nativeNXx64/ as well, and its
+// archives are made into the Switch's (ArcPort): the data in them (tables, text, models) is the same, the textures,
+// materials and archive encryption aren't.
 final class ModFiles {
     private ModFiles() {}
 
@@ -196,54 +197,130 @@ final class ModFiles {
         return d;
     }
 
-    // A mod from a .zip, as Eden takes it: whatever is under a romfs/ folder (at any depth: the archive may wrap the mod
-    // in a folder of its own, or a title ID folder), a nativeNXx64/ tree on its own (put under romfs/), and cheats/*.txt.
-    // Returns what was added; the folder made is in lastImported.
+    // A mod from a .zip or .rar (RAR5), as Eden takes it: whatever is under a romfs/ folder (at any depth: the archive may
+    // wrap the mod in a folder of its own, or a title ID folder), a nativeNXx64/ tree on its own (put under romfs/), and
+    // cheats/*.txt. PC mods (nativeDX11x64/, nativePC/) go on the same paths, and their .arc archives are made into the
+    // Switch game's (ArcPort: decrypted, textures re-laid out, materials' platform hash). Returns what was added; the
+    // folder made is in lastImported.
     static volatile File lastImported;
 
     static synchronized String importZip(ContentResolver cr, Uri uri, File data) throws IOException {
         String filename = displayName(cr, uri);
-        if (filename != null && !filename.toLowerCase(Locale.ROOT).endsWith(".zip"))
-            throw new IOException("only .zip archives for now (unpack a 7z or RAR and zip it, or copy its folder into mods/)");
         File mods = modsDir(data);
         Files.createDirectories(mods.toPath());
         File work = Files.createTempDirectory(mods.toPath(), ".import-").toFile();
-        int files = 0, cheats = 0;
-        boolean pc = false;
+        File rar = null, unpacked = null;
+        Import in = new Import(work);
         try {
+            byte[] head = new byte[8];
+            int got;
             try (InputStream s = cr.openInputStream(uri)) {
                 if (s == null) throw new IOException("can't open it");
-                try (ZipInputStream z = new ZipInputStream(s)) {
-                    for (ZipEntry e; (e = z.getNextEntry()) != null; ) {
-                        if (e.isDirectory()) continue;
-                        String path = e.getName().replace('\\', '/');
-                        if (path.contains("../")) throw new IOException("the archive has a path that leaves its folder");
-                        String target = place(path);
-                        if (target == null) continue;
-                        String low = path.toLowerCase(Locale.ROOT);
-                        pc |= low.contains("nativepc/") || low.contains("nativedx11x64/");
-                        File out = new File(work, target);
-                        Files.createDirectories(out.getParentFile().toPath());
-                        Files.copy(z, out.toPath(), StandardCopyOption.REPLACE_EXISTING);
-                        if (target.startsWith("cheats/")) cheats++;
-                        else files++;
+                got = 0;
+                for (int n; got < head.length && (n = s.read(head, got, head.length - got)) > 0; ) got += n;
+            }
+            if (got >= 7 && head[0] == 'R' && head[1] == 'a' && head[2] == 'r' && head[3] == '!') {
+                // RAR: the decoder works on a file
+                rar = new File(work.getParentFile(), work.getName() + ".rar");
+                try (InputStream s = cr.openInputStream(uri)) {
+                    if (s == null) throw new IOException("can't open it");
+                    Files.copy(s, rar.toPath(), StandardCopyOption.REPLACE_EXISTING);
+                }
+                unpacked = new File(work.getParentFile(), work.getName() + ".rar-files");
+                try {
+                    Rar5.extract(rar, unpacked);
+                } catch (Rar5.RarException e) {
+                    throw new IOException(e.getMessage());
+                }
+                rar.delete();
+                rar = null;
+                addTree(unpacked, "", in);
+            } else if (got >= 4 && head[0] == 'P' && head[1] == 'K') {
+                try (InputStream s = cr.openInputStream(uri)) {
+                    if (s == null) throw new IOException("can't open it");
+                    try (ZipInputStream z = new ZipInputStream(s)) {
+                        for (ZipEntry e; (e = z.getNextEntry()) != null; ) {
+                            if (!e.isDirectory()) in.add(e.getName(), z);
+                        }
                     }
                 }
+            } else {
+                throw new IOException("only .zip and .rar (RAR5) archives (unpack a 7z and zip it, or copy its folder into mods/)");
             }
-            if (files + cheats == 0)
+            if (in.files + in.cheats == 0)
                 throw new IOException("nothing for the game in it (no romfs/, " + NATIVE + "/, nativePC/, nativeDX11x64/ or "
                         + "cheats/ folder)");
+            ArcPort.Result ported = ArcPort.portTree(new File(work, "romfs"));
             File dest = freeDir(data, folderName(filename, "Mod"));
             if (!work.renameTo(dest)) throw new IOException("can't make " + dest.getName());
             work = null;
             lastImported = dest;
             StringBuilder m = new StringBuilder(dest.getName()).append(": ");
-            if (files > 0) m.append(files).append(" game file(s)");
-            if (cheats > 0) m.append(files > 0 ? ", " : "").append(cheats).append(" cheat file(s)");
-            if (pc) m.append(" (a PC mod, put on the Switch game's paths: its data works the same, its textures may not)");
+            if (in.files > 0) m.append(in.files).append(" game file(s)");
+            if (in.cheats > 0) m.append(in.files > 0 ? ", " : "").append(in.cheats).append(" cheat file(s)");
+            if (ported.changed()) {
+                m.append(" (a PC mod: ").append(ported.archives).append(" archive(s) made into the Switch's");
+                if (ported.textures > 0) m.append(", ").append(ported.textures).append(" texture(s)");
+                if (ported.halved > 0) m.append(", ").append(ported.halved).append(" of them at the Switch's half size");
+                m.append(")");
+            } else if (in.pc) {
+                m.append(" (a PC mod, put on the Switch game's paths)");
+            }
+            if (!ported.skipped.isEmpty())
+                m.append(". Left as on PC, may not show right: ").append(String.join(", ", ported.skipped));
             return m.toString();
         } finally {
             if (work != null) deleteTree(work);
+            if (rar != null) rar.delete();
+            if (unpacked != null) deleteTree(unpacked);
+        }
+    }
+
+    private static void addTree(File dir, String rel, Import in) throws IOException {
+        File[] kids = dir.listFiles();
+        if (kids == null) return;
+        Arrays.sort(kids);
+        for (File k : kids) {
+            String r = rel.isEmpty() ? k.getName() : rel + "/" + k.getName();
+            if (k.isDirectory()) addTree(k, r, in);
+            else try (InputStream s = Files.newInputStream(k.toPath())) {
+                in.add(r, s);
+            }
+        }
+    }
+
+    // Folders that hold the game's own files to put back, not the mod: "uninstall option/", "Backup/", "Original files/"
+    private static final java.util.regex.Pattern NOT_THE_MOD =
+            java.util.regex.Pattern.compile("(?i)(^|/)[^/]*(uninstall|backup|original|vanilla|default files)[^/]*/");
+
+    // The files of one archive going into a mod folder
+    private static final class Import {
+        final File work;
+        int files, cheats;
+        boolean pc;
+        // where each file came from (how deep in the archive): two copies of one game file, the shallower one wins
+        final java.util.Map<String, Integer> depth = new java.util.HashMap<>();
+
+        Import(File work) { this.work = work; }
+
+        void add(String name, InputStream s) throws IOException {
+            String path = name.replace('\\', '/');
+            if (path.contains("../")) throw new IOException("the archive has a path that leaves its folder");
+            if (NOT_THE_MOD.matcher(path).find()) return;
+            String target = place(path);
+            if (target == null) return;
+            int d = path.length() - path.replace("/", "").length();
+            Integer had = depth.get(target.toLowerCase(Locale.ROOT));
+            if (had != null && had <= d) return;
+            String low = path.toLowerCase(Locale.ROOT);
+            pc |= low.contains("nativepc/") || low.contains("nativedx11x64/");
+            File out = new File(work, target);
+            Files.createDirectories(out.getParentFile().toPath());
+            Files.copy(s, out.toPath(), StandardCopyOption.REPLACE_EXISTING);
+            depth.put(target.toLowerCase(Locale.ROOT), d);
+            if (had != null) return;  // the same file again, from a better place: counted already
+            if (target.startsWith("cheats/")) cheats++;
+            else files++;
         }
     }
 

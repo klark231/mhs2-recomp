@@ -1248,11 +1248,12 @@ final class SettingsMenu {
             action(tr("Restart to apply your changes", "重启以应用更改"),
                     tr("Mods with game files were added, removed, or turned on or off: those load when the game starts.",
                             "已添加、移除或启停含游戏资源的 MOD，这些资源在游戏启动时加载。"), activity::restartGame);
-        note(tr("Switch mods (romfs/) and PC .arc mods. Game files load on the next start.",
-                "支持 Switch MOD（romfs/）和 PC .arc MOD。游戏文件在下次启动时加载。"));
-        action(tr("Add a mod (.zip)", "添加 MOD（.zip）"),
-                tr("A zip with a romfs/, nativeNXx64/, nativePC/ or nativeDX11x64/ folder, or cheats/. Restart to apply its game files.",
-                        "含 romfs/、nativeNXx64/、nativePC/、nativeDX11x64/ 或 cheats/ 目录的 ZIP。游戏文件需重启生效。"),
+        note(tr("Switch mods (romfs/) and PC .arc mods: a PC mod's archives are made into the Switch's when it's added "
+                        + "(textures, materials). Game files load on the next start.",
+                "支持 Switch MOD（romfs/）和 PC .arc MOD：添加 PC MOD 时会把其 .arc 转换为 Switch 格式（贴图、材质）。游戏文件在下次启动时加载。"));
+        action(tr("Add a mod (.zip or .rar)", "添加 MOD（.zip 或 .rar）"),
+                tr("A zip or rar with a romfs/, nativeNXx64/, nativePC/ or nativeDX11x64/ folder, or cheats/. Restart to apply its game files.",
+                        "含 romfs/、nativeNXx64/、nativePC/、nativeDX11x64/ 或 cheats/ 目录的 ZIP 或 RAR。游戏文件需重启生效。"),
                 () -> {
                     dialog.dismiss();
                     activity.importMod();
