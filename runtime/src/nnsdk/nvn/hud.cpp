@@ -10,6 +10,8 @@
 #include <unistd.h>
 
 #include <atomic>
+#include <cctype>
+#include <climits>
 #ifdef __ANDROID__
 #include <sys/system_properties.h>
 #endif
@@ -35,6 +37,9 @@
 namespace nvn {
 // Android's thermal headroom (Android 12+), read by a thread of its own every 11 s; -1 where there is none. Below.
 float thermal_headroom();
+// The hottest CPU / GPU thermal zone in °C (as Peanuts Native's overlay reads it), by a thread of its own every 2 s;
+// INT_MIN where this phone doesn't let apps read any. Below.
+int soc_celsius();
 }  // namespace nvn
 
 namespace nvn::hud {
@@ -54,6 +59,7 @@ constexpr uint32_t kRing = 12;             // buffers: más que presentaciones e
 constexpr uint32_t kStatsW = 1024, kStatsH = 260;  // room for the biggest size and the horizontal strip
 constexpr int kStatsPad = 8, kStatsLines = 8;
 std::atomic<int> g_building{0};  // pipelines in the background threads (shader_queued / shader_done)
+std::atomic<int> g_warm_done{-1}, g_warm_total{0};  // the shader pack's warm-up (warmup_progress)
 // Fuente de 5x7: cada fila, 5 bits (el alto a la izquierda).
 struct Glyph {
     char c;
@@ -81,6 +87,7 @@ constexpr Glyph kFont[] = {
     {'V', {0x11, 0x11, 0x11, 0x11, 0x11, 0x0A, 0x04}}, {'W', {0x11, 0x11, 0x11, 0x15, 0x15, 0x15, 0x0A}},
     {'X', {0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11}}, {'Y', {0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04}},
     {'Z', {0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F}},
+    {'^', {0x0C, 0x12, 0x12, 0x0C, 0x00, 0x00, 0x00}},  // ° (written as ^ in the overlay's text)
 };
 
 struct Rgba {
@@ -520,16 +527,30 @@ private:
             snprintf(lines[n].text, sizeof lines[n].text, "RAM %.1f GB  %.1f/%.1f", ram_app_, ram_used_, ram_total_);
             lines[n++].color = ram_total_ > 0 && ram_used_ > ram_total_ * 0.9f ? kWarn : kText;
         }
-        if (!NVN_FLAG("no_hud_heat")) {  // (Android's thermal headroom: 100 % is where it starts to throttle hard)
-            const float h = nvn::thermal_headroom();
-            if (h >= 0.0f) snprintf(lines[n].text, sizeof lines[n].text, "HEAT %d%%", static_cast<int>(h * 100.0f + 0.5f));
-            else snprintf(lines[n].text, sizeof lines[n].text, "HEAT N/A");
-            lines[n++].color = h >= 0.95f ? kBad : h >= 0.8f ? kWarn : h < 0.0f ? kDim : kText;
+        if (!NVN_FLAG("no_hud_heat")) {
+            // The chip's temperature (hottest CPU / GPU zone): red from 80 °C, as Peanuts Native; where the phone doesn't
+            // let apps read it, Android's thermal headroom instead (100 % is where it starts to throttle hard)
+            const int c = nvn::soc_celsius();
+            if (c != INT_MIN) {
+                snprintf(lines[n].text, sizeof lines[n].text, "TEMP %d^C", c);
+                lines[n++].color = c >= 80 ? kBad : c >= 70 ? kWarn : kText;
+            } else {
+                const float h = nvn::thermal_headroom();
+                if (h >= 0.0f) snprintf(lines[n].text, sizeof lines[n].text, "HEAT %d%%", static_cast<int>(h * 100.0f + 0.5f));
+                else snprintf(lines[n].text, sizeof lines[n].text, "TEMP N/A");
+                lines[n++].color = h >= 0.95f ? kBad : h >= 0.8f ? kWarn : h < 0.0f ? kDim : kText;
+            }
         }
         if (!NVN_FLAG("no_hud_shaders")) {
             const int building = g_building.load(std::memory_order_relaxed);
-            snprintf(lines[n].text, sizeof lines[n].text, "SHADERS %d", std::max(building, 0));
-            lines[n++].color = building > 0 ? kWarn : kDim;
+            const int warm = g_warm_done.load(std::memory_order_relaxed), warm_total = g_warm_total.load(std::memory_order_relaxed);
+            if (warm >= 0 && warm < warm_total) {  // the shader pack's warm-up running: how far
+                snprintf(lines[n].text, sizeof lines[n].text, "SHADERS %d  PREP %d/%d", std::max(building, 0), warm, warm_total);
+                lines[n++].color = kWarn;
+            } else {
+                snprintf(lines[n].text, sizeof lines[n].text, "SHADERS %d", std::max(building, 0));
+                lines[n++].color = building > 0 ? kWarn : kDim;
+            }
         }
         // Debug → Detailed log or GPU breadcrumbs left on: the game runs at a third of its speed or less with either,
         // which looks like stutter and a low frame rate. Said here, so it isn't taken for the port being slow.
@@ -657,6 +678,10 @@ Hud g_hud;
 void real_frame(int64_t now_ns) { g_hud.real_frame(now_ns); }
 void shader_queued() { g_building.fetch_add(1, std::memory_order_relaxed); }
 void shader_done() { g_building.fetch_sub(1, std::memory_order_relaxed); }
+void warmup_progress(int done, int total) {
+    g_warm_total.store(total, std::memory_order_relaxed);
+    g_warm_done.store(done, std::memory_order_relaxed);
+}
 void generated_frame() { g_hud.generated_frame(); }
 void record(VkCommandBuffer cmd, VkImage image, VkExtent2D extent, VkFormat format) {
     g_hud.record(cmd, image, extent, format);
@@ -695,6 +720,79 @@ float thermal_headroom() {
     }();
     (void)started;
     return g_headroom.load(std::memory_order_relaxed);
+}
+
+// ---- the chip's temperature (the overlay's TEMP line): /sys/class/thermal ------------------------------------------------
+// The zones whose type names a CPU or GPU sensor (Qualcomm cpu-1-0-usr / gpuss-0, MediaTek mtktscpu / soc_max / gpu,
+// Exynos and Tensor BIG / MID / LITTLE / G3D; not the skin, battery, charger, modem or trip points), found once; each
+// read every 2 s and the hottest shown. A value over 1000 is millidegrees; 200 °C or more, or below -40, is no reading.
+namespace {
+bool cpu_or_gpu_zone(std::string t) {
+    for (char& ch : t) ch = static_cast<char>(tolower(static_cast<unsigned char>(ch)));
+    for (const char* no : {"trip", "skin", "batt", "charg", "usb", "modem", "pa_", "pmic", "xo", "wifi", "camera", "flash"})
+        if (t.find(no) != std::string::npos) return false;
+    for (const char* yes : {"cpu", "gpu", "g3d", "soc", "big", "mid", "little", "tsens", "apc", "cluster"})
+        if (t.find(yes) != std::string::npos) return true;
+    return false;
+}
+
+int zone_celsius(const char* path) {
+    char buf[32] = {};
+    FILE* f = fopen(path, "r");
+    if (!f) return INT_MIN;
+    const size_t got = fread(buf, 1, sizeof buf - 1, f);
+    fclose(f);
+    if (!got) return INT_MIN;
+    char* end = nullptr;
+    long v = strtol(buf, &end, 10);
+    if (end == buf) return INT_MIN;
+    if (v > 1000 || v < -1000) v /= 1000;
+    return v < 200 && v > -40 ? static_cast<int>(v) : INT_MIN;
+}
+
+std::atomic<int> g_celsius{INT_MIN};
+}  // namespace
+
+int soc_celsius() {
+    static const bool started = [] {
+        std::thread([] {
+            pthread_setname_np(pthread_self(), "Thermal");
+            std::vector<std::string> zones;
+            std::string names;
+            for (int i = 0; i < 200 && zones.size() < 64; i++) {
+                char type_path[64], temp_path[64], type[64] = {};
+                snprintf(type_path, sizeof type_path, "/sys/class/thermal/thermal_zone%d/type", i);
+                snprintf(temp_path, sizeof temp_path, "/sys/class/thermal/thermal_zone%d/temp", i);
+                FILE* f = fopen(type_path, "r");
+                if (!f) {
+                    if (access(temp_path, F_OK) != 0) break;  // (a zone whose type can't be read, past the last one)
+                    continue;
+                }
+                const size_t got = fread(type, 1, sizeof type - 1, f);
+                fclose(f);
+                std::string t(type, got);
+                while (!t.empty() && (t.back() == '\n' || t.back() == ' ')) t.pop_back();
+                if (!cpu_or_gpu_zone(t) || zone_celsius(temp_path) == INT_MIN) continue;
+                zones.push_back(temp_path);
+                if (names.size() < 160) names += (names.empty() ? "" : ", ") + t;
+            }
+            if (zones.empty()) {
+                NVN_LOG("hud: the phone doesn't let apps read the chip's temperature: the overlay shows the thermal headroom\n");
+                return;
+            }
+            NVN_LOG("hud: chip temperature from %zu thermal zones (%s)\n", zones.size(), names.c_str());
+            for (;;) {
+                int hottest = INT_MIN;
+                for (const std::string& z : zones) hottest = std::max(hottest, zone_celsius(z.c_str()));
+                g_celsius.store(hottest, std::memory_order_relaxed);
+                timespec ts{2, 0};
+                nanosleep(&ts, nullptr);
+            }
+        }).detach();
+        return true;
+    }();
+    (void)started;
+    return g_celsius.load(std::memory_order_relaxed);
 }
 
 }  // namespace nvn

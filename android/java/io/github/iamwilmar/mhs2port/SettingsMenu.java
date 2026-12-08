@@ -514,8 +514,10 @@ final class SettingsMenu {
         flag(tr("GPU usage", "GPU 占用率"), tr("How busy the GPU is. Only where the phone lets apps read it (many Adreno and MediaTek "
                 + "phones do; the others show N/A).", "GPU 的繁忙程度。许多 Adreno 和联发科设备允许读取；无法读取时显示 N/A。"), "no_hud_gpu", true);
         flag(tr("Memory", "内存"), tr("The game's own RAM, then the phone's used / total.", "显示游戏内存，以及设备已用和总内存。"), "no_hud_ram", true);
-        flag(tr("Heat", "发热"), tr("How close the phone is to slowing itself down from heat (Android's own measure, Android 12 and "
-                + "later): at 100 % it throttles hard. Yellow from 80 %, red from 95 %.", "Android 12 及以上显示系统热压力。80% 起为黄色，95% 起为红色，达到 100% 时会明显降频。"), "no_hud_heat", true);
+        flag(tr("Temperature", "温度"), tr("The chip's temperature: the hottest CPU or GPU sensor, in °C (yellow from 70, red "
+                + "from 80). Where the phone doesn't let apps read it, how close it is to slowing down from heat instead "
+                + "(Android 12 and later; 100 % throttles hard).", "芯片温度：CPU 或 GPU 传感器中最高的读数（°C，70 起为黄色，80 起为红色）。设备不允许读取时，改为显示 Android 12 及以上的热压力（100% 时明显降频）。"),
+                "no_hud_heat", true);
         flag(tr("Shaders building", "正在编译着色器"), tr("Pipelines being made in the background right now. Above 0, a new effect or area is "
                 + "being prepared: short hitches then are that.", "正在后台构建的管线数量。大于零时正在准备新区域或特效，可能出现短暂停顿。"), "no_hud_shaders", true);
 
@@ -992,34 +994,60 @@ final class SettingsMenu {
                 tr("Smaller caches, as on a phone with less than 5 GB (it's already like that there). Takes effect on the "
                         + "next start.", "减小缓存。内存不足 5 GB 的设备默认启用。下次启动生效。"),
                 "low_memory", false);
-        flag(tr("Memory saver", "内存回收"),
-                tr("When the phone has less than 800 MB free, textures nothing has drawn for 20 seconds are let go and "
-                        + "loaded again when they're needed (a short hitch then). For phones where Android closes the game "
-                        + "after a while. Applies at once.", "设备可用内存低于 800 MB 时，释放 20 秒内未使用的纹理，需要时重新加载（届时可能短暂卡顿）。适用于游戏运行一段时间后被系统关闭的手机。立即生效。"),
-                "memory_saver", false);
+        exclusive(tr("Memory saver", "内存回收"),
+                tr("For phones where Android closes the game after a while (\"killed by Android's low memory killer\" "
+                        + "at the next start). When free memory drops below the first number, textures nothing has drawn for "
+                        + "20 seconds are let go; below the second, it checks four times as often and lets go of those unused "
+                        + "for 3 seconds, smaller ones too (an area change leaves the old area's). They're loaded again when "
+                        + "needed: a short hitch then. Strong for phones with many apps open or 6 GB or less. Applies at once.",
+                        "适用于游戏运行一段时间后被系统关闭的手机（下次启动时提示“被 Android 低内存清理关闭”）。可用内存低于第一个数值时，释放 20 秒内未使用的纹理；"
+                                + "低于第二个数值时，检查频率提高四倍，并释放 3 秒内未使用的纹理（包括较小的纹理，例如切换区域后旧区域的纹理）。需要时重新加载，届时可能短暂卡顿。"
+                                + "后台应用较多或内存 6 GB 及以下的手机建议选“强”。立即生效。"),
+                new String[] {tr("Off", "关闭"), tr("Light (800 MB)", "轻（800 MB）"),
+                        tr("Balanced (800 MB, then 550 MB)", "均衡（800 MB，再到 550 MB）"),
+                        tr("Strong (1200 MB, then 800 MB)", "强（1200 MB，再到 800 MB）")},
+                new String[] {null, "memory_saver", "memory_saver_balanced", "memory_saver_strong"});
         header(tr("Shader pack", "着色器包"));
         if (folder == null) return;
         ShaderPack.Info pack = ShaderPack.installed(folder);
-        if (pack != null) {
-            long done = Math.min(ShaderPack.done(folder), pack.shaders);
-            note(tr("Shader pack: ", "着色器包：") + ShaderPack.describe(pack)
-                    + (done >= pack.shaders ? tr("; all built.", "；已全部编译。")
-                                             : tr("; ", "；") + done + tr(" built so far.", " 个已编译。")));
+        ShaderPack.Info whole = ShaderPack.read(new File(folder, ShaderPack.GAME));
+        long done = ShaderPack.done(folder);
+        if (whole != null) {
+            note(tr("All of the game's shaders: ", "游戏全部着色器：") + whole.shaders
+                    + tr(" (made from your game files)", "（由游戏文件生成）")
+                    + (pack != null ? tr("; the ones you've seen: ", "；已遇到的：") + pack.shaders : "")
+                    + tr(". Prepared so far: ", "。已预先编译：") + done + tr(".", "。"));
+        } else if (pack != null) {
+            note(tr("Shader pack: ", "着色器包：") + ShaderPack.describe(pack) + tr("; ", "；") + Math.min(done, pack.shaders)
+                    + tr(" prepared so far. Make the rest from your game files below.", " 个已预先编译。可在下方由游戏文件生成其余着色器。"));
         } else {
-            note(tr("No shader pack yet. The game's shaders go in it as they're first used; with it, they're translated "
-                            + "ahead in the background (from a minute after the start) when the cache starts over (a new build "
-                            + "of the port, a new phone), so new areas and effects don't stutter the first time. Import one, or "
-                            + "make one with all the game's shaders from your game files with tools/mhs2_shader_pack.py.",
-                    "尚无着色器包。游戏的着色器首次使用时会加入其中；之后缓存重建时（新版本、新手机）会在后台提前翻译（启动约一分钟后开始），新区域和特效首次出现时不再卡顿。可导入，或用 tools/mhs2_shader_pack.py 从游戏文件生成包含全部着色器的包。"));
+            note(tr("No shader pack yet. It's made from your game files by itself the first time the game starts (about "
+                            + "a minute, in the background), or with the button below; the game's shaders are then prepared "
+                            + "ahead, so new areas and effects don't stutter the first time.",
+                    "尚无着色器包。首次启动游戏时会自动由游戏文件生成（后台约一分钟），也可用下方按钮生成；之后会预先编译游戏的着色器，新区域和特效首次出现时不再卡顿。"));
         }
+        action(tr("Make the shader pack from the game files", "由游戏文件生成着色器包"),
+                tr("Reads every shader in the game's shader package (nativeNXx64/sa/NX_64/root.arc, ~20 000) into "
+                        + "mhs2_shaders_game.pack (~150 MB). About a minute. Prepared from the next start.",
+                        "读取游戏着色器包（nativeNXx64/sa/NX_64/root.arc，约 20000 个）中的全部着色器，生成 mhs2_shaders_game.pack（约 150 MB）。约一分钟。下次启动起开始预先编译。"),
+                () -> {
+                    dialog.dismiss();
+                    activity.buildShaderPack(false);
+                });
         flag(tr("Keep new shaders in the pack", "将新着色器加入包"),
                 tr("Adds each shader the game uses for the first time. Applies at once.",
                         "将游戏首次使用的着色器加入包中。立即生效。"),
                 "no_shader_record", true);
-        flag(tr("Shader pack warm-up", "着色器包预热"),
-                tr("Translates the pack's shaders in the background, on the slow cores and only with memory to spare. Off "
-                        + "pauses it. Applies at once.", "在小核后台翻译包内着色器，仅在内存充足时进行。关闭即暂停。立即生效。"),
-                "no_shader_warmup", true);
+        exclusive(tr("Shader preparation", "着色器预编译"),
+                tr("Translates the packs' shaders ahead, so they're ready when the game first asks (translations only: no "
+                        + "GPU memory, and the cache keeps only an index in RAM). Background: one thread on the slow cores, "
+                        + "from a minute after the start, only with 1.5 GB free. Fast: from the title screen, 2-4 threads, "
+                        + "while there's 1 GB free (it pauses below that); the overlay's SHADERS line shows PREP done/total. "
+                        + "Off pauses it. From the next start (Off: at once).",
+                        "预先翻译包内着色器，游戏首次需要时即可直接使用（仅翻译：不占 GPU 显存，缓存在内存中只保留索引）。后台：启动约一分钟后，用一个小核线程，仅在可用内存 1.5 GB 以上时进行。"
+                                + "快速：从标题画面开始，2-4 个线程，可用内存 1 GB 以上时进行（低于则暂停）；悬浮信息的 SHADERS 行显示 PREP 进度。关闭即暂停。下次启动生效（关闭立即生效）。"),
+                new String[] {tr("Background", "后台"), tr("Fast (before playing)", "快速（游玩前）"), tr("Off", "关闭")},
+                new String[] {null, "shader_warmup_fast", "no_shader_warmup"});
         action(tr("Import shaders (.pack or .zip)", "导入着色器（.pack 或 .zip）"),
                 tr("A mhs2_shaders.pack (or a zip with it) is merged into the one here. A zip exported from this menu also "
                         + "brings its caches (translated shaders and pipeline lists), which replace these. From the next start.",
@@ -2410,7 +2438,7 @@ final class SettingsMenu {
         "lsfg_guarda", "sin_sombras", "sin_sombras_dinamicas", "sombras_media", "sombras_baja", "texturas_media", "texturas_baja", "resolution_240", "resolution_360", "resolution_432", "resolution_480",
         "resolution_576", "resolution_648", "resolution_720", "dynres_standard", "dynres_wide", "sin_precalentado", "sin_pipelines_async", "pipeline_threads_1", "pipeline_threads_2",
         "pipeline_threads_3", "pipeline_threads_6", "async_present", "gpu_unswizzle", "no_shader_record", "no_shader_warmup",
-        "migas", "capture_button", "capture_button_on", "fg_builtin", "fg_target_60", "fg_target_90", "fg_target_120", "lod_25", "lod_50", "lod_75", "lod_150", "lod_200", "sombras_minima", "sombras_dos_cascadas", "sombras_una_cascada", "sombras_lejanas_alternas", "no_quad_derivatives", "no_return_mali", "sin_area", "sin_store_ops", "sin_clear_diferido", "sin_shuffle_qualcomm", "sin_return_qualcomm", "sin_spirv_opt", "sin_entradas_enteras", "short_subgroups", "no_robust", "perf_stats", "sin_prepase", "mali_subgroups", "robusto", "aspect_4_3", "aspect_21_9", "aspect_16_10", "aspect_stretch", "hud_stretch", "hud_spread", "no_bc_astc", "bc_on_cpu", "sync_astc", "astc_cache_in_data_folder", "barreras_justas", "barrier_bits", "sin_aplazar_graficos", "no_adpf", "low_memory", "memory_saver", "sin_bindless_arrays",
+        "migas", "capture_button", "capture_button_on", "fg_builtin", "fg_target_60", "fg_target_90", "fg_target_120", "lod_25", "lod_50", "lod_75", "lod_150", "lod_200", "sombras_minima", "sombras_dos_cascadas", "sombras_una_cascada", "sombras_lejanas_alternas", "no_quad_derivatives", "no_return_mali", "sin_area", "sin_store_ops", "sin_clear_diferido", "sin_shuffle_qualcomm", "sin_return_qualcomm", "sin_spirv_opt", "sin_entradas_enteras", "short_subgroups", "no_robust", "perf_stats", "sin_prepase", "mali_subgroups", "robusto", "aspect_4_3", "aspect_21_9", "aspect_16_10", "aspect_stretch", "hud_stretch", "hud_spread", "no_bc_astc", "bc_on_cpu", "sync_astc", "astc_cache_in_data_folder", "barreras_justas", "barrier_bits", "sin_aplazar_graficos", "no_adpf", "low_memory", "memory_saver", "memory_saver_balanced", "memory_saver_strong", "shader_warmup_fast", "sin_bindless_arrays",
         "sin_afinidad", "video_hw", "registro", "botones_xbox",
         "botones_retro", "sin_fps", TV_MODE, SYSTEM_BARS,
     };

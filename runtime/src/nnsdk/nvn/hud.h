@@ -23,6 +23,8 @@ void generated_frame();
 // "shaders building" line).
 void shader_queued();
 void shader_done();
+// The shader pack's warm-up (program.cpp): how many of how many are done; done < 0 when it isn't running
+void warmup_progress(int done, int total);
 // Copia el HUD sobre la imagen del swapchain, que está en TRANSFER_DST_OPTIMAL (entre el blit y la barrera a
 // PRESENT_SRC). format es el del swapchain: solo se dibuja si es RGBA8 o BGRA8.
 void record(VkCommandBuffer cmd, VkImage image, VkExtent2D extent, VkFormat format);

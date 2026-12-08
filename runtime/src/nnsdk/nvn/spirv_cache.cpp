@@ -21,7 +21,7 @@ constexpr char kMagic[8] = {'N', 'V', 'S', 'P', 'I', 'R', 'V', '1'};
 constexpr uint32_t kFormat = 1;
 constexpr uint32_t kRecordMagic = 0x52565053;  // "SPVR"
 constexpr size_t kHeaderSize = 32, kRecordHeader = 32;
-constexpr uint64_t kMaxFile = 128ull << 20;  // tope: con más, se deja de añadir
+constexpr uint64_t kMaxFile = kMaxFileBytes;  // tope: con más, se deja de añadir
 constexpr uint32_t kResourceWords = 18;      // campos de un Resource (el último, is_integer, era de reserva)
 
 uint64_t fnv(const uint8_t* p, size_t n) {
@@ -178,7 +178,7 @@ Cache::~Cache() {
     }
     cv_.notify_all();
     if (thread_.joinable()) thread_.join();
-    if (fd_ >= 0) close(fd_);
+    if (read_fd_ >= 0) close(read_fd_);
 }
 
 void Cache::open(const std::string& path, uint64_t build) {
@@ -196,43 +196,51 @@ void Cache::open(const std::string& path, uint64_t build) {
 void Cache::load() {
     const auto start = std::chrono::steady_clock::now();
     const int fd = ::open(path_.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0666);
-    std::vector<uint8_t> data;
     struct stat st {};
-    if (fd >= 0 && fstat(fd, &st) == 0 && st.st_size > 0 && static_cast<uint64_t>(st.st_size) <= 2 * kMaxFile) {
-        data.resize(static_cast<size_t>(st.st_size));
-        if (!read_all(fd, data.data(), data.size(), 0)) data.clear();
-    }
+    uint64_t size = 0;
+    if (fd >= 0 && fstat(fd, &st) == 0 && st.st_size > 0 && static_cast<uint64_t>(st.st_size) <= 2 * kMaxFile)
+        size = static_cast<uint64_t>(st.st_size);
     uint64_t valid = 0;
     size_t loaded = 0;
     bool rebuilt = false, cut = false;
-    std::unordered_map<Key, std::vector<uint8_t>, KeyHash> found;
-    if (data.size() >= kHeaderSize) {
+    // Only where each record is: the file is read through once to check every record's sum, a record at a time.
+    std::unordered_map<Key, Entry, KeyHash> found;
+    if (size >= kHeaderSize) {
+        uint8_t header[kHeaderSize];
         uint32_t format = 0;
         uint64_t build = 0;
-        memcpy(&format, data.data() + 8, 4);
-        memcpy(&build, data.data() + 16, 8);
-        if (memcmp(data.data(), kMagic, 8) == 0 && format == kFormat && build == build_) valid = kHeaderSize;
+        if (read_all(fd, header, kHeaderSize, 0)) {
+            memcpy(&format, header + 8, 4);
+            memcpy(&build, header + 16, 8);
+            if (memcmp(header, kMagic, 8) == 0 && format == kFormat && build == build_) valid = kHeaderSize;
+        }
     }
     if (valid) {
-        while (valid + kRecordHeader <= data.size()) {
-            const uint8_t* h = data.data() + valid;
-            uint32_t magic, size;
+        std::vector<uint8_t> payload;
+        while (valid + kRecordHeader <= size) {
+            uint8_t h[kRecordHeader];
+            if (!read_all(fd, h, kRecordHeader, static_cast<off_t>(valid))) break;
+            uint32_t magic, length;
             Key key;
             uint64_t sum;
             memcpy(&magic, h, 4);
-            memcpy(&size, h + 4, 4);
+            memcpy(&length, h + 4, 4);
             memcpy(&key.a, h + 8, 8);
             memcpy(&key.b, h + 16, 8);
             memcpy(&sum, h + 24, 8);
-            if (magic != kRecordMagic || size > data.size() - valid - kRecordHeader) break;
-            const uint8_t* payload = h + kRecordHeader;
-            if (fnv(payload, size) != sum) break;
-            found[key].assign(payload, payload + size);
+            if (magic != kRecordMagic || length > size - valid - kRecordHeader) break;
+            payload.resize(length);
+            if (!read_all(fd, payload.data(), length, static_cast<off_t>(valid + kRecordHeader)) ||
+                fnv(payload.data(), length) != sum)
+                break;
+            Entry& e = found[key];
+            e.offset = valid + kRecordHeader;
+            e.size = length;
             loaded++;
-            valid += kRecordHeader + size;
+            valid += kRecordHeader + length;
         }
-        cut = valid < data.size();
-        if (cut && fd >= 0 && ftruncate(fd, static_cast<off_t>(valid)) != 0) valid = 0;  // no se pudo: de cero
+        cut = valid < size;
+        if (cut && ftruncate(fd, static_cast<off_t>(valid)) != 0) valid = 0;  // no se pudo: de cero
     }
     if (!valid && fd >= 0) {  // vacío, de otro traductor o roto: se empieza de cero
         rebuilt = st.st_size > 0;
@@ -246,11 +254,16 @@ void Cache::load() {
     }
     {
         std::lock_guard lock(mutex_);
-        for (auto& [key, bytes] : found) {
-            on_disk_.insert(key);
-            entries_.try_emplace(key, std::move(bytes));  // lo traducido mientras tanto se queda
+        for (auto& [key, e] : found) {
+            auto [it, fresh] = entries_.try_emplace(key, std::move(e));
+            if (!fresh && !it->second.offset) {  // translated meanwhile, and on disk already: the disk's
+                it->second.offset = e.offset, it->second.size = e.size;
+                it->second.bytes.clear();
+                it->second.bytes.shrink_to_fit();
+            }
         }
         fd_ = valid ? fd : -1;
+        read_fd_ = fd_;
         file_bytes_ = valid;
         stats_.loaded = loaded;
         stats_.rebuilt = rebuilt;
@@ -260,8 +273,8 @@ void Cache::load() {
     }
     if (!valid && fd >= 0) close(fd);
     cv_.notify_all();
-    NVN_LOG("caché de SPIR-V: %zu traducciones leídas de %s (%llu KB%s%s) en %lld ms\n", loaded, path_.c_str(),
-            static_cast<unsigned long long>(valid >> 10), rebuilt ? ", rehecha: otro traductor o rota" : "",
+    NVN_LOG("caché de SPIR-V: %zu traducciones en %s (%llu KB, en memoria solo su índice%s%s) en %lld ms\n", loaded,
+            path_.c_str(), static_cast<unsigned long long>(valid >> 10), rebuilt ? ", rehecha: otro traductor o rota" : "",
             cut ? ", final roto cortado" : "",
             static_cast<long long>(
                 std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count()));
@@ -276,7 +289,10 @@ void Cache::write_loop() {
         if (queue_.empty()) return;  // stop_
         auto [key, bytes] = std::move(queue_.front());
         queue_.pop_front();
-        if (fd_ < 0 || on_disk_.count(key)) continue;
+        {
+            const auto it = entries_.find(key);
+            if (fd_ < 0 || it == entries_.end() || it->second.offset) continue;  // (on disk already)
+        }
         const uint64_t size = kRecordHeader + bytes.size();
         if (file_bytes_ + size > kMaxFile) {
             if (!full_logged) NVN_LOG("caché de SPIR-V: %s llegó a %llu MB, no se añade más\n", path_.c_str(),
@@ -304,7 +320,12 @@ void Cache::write_loop() {
             file_bytes_ = offset + size;
             stats_.file_bytes = file_bytes_;
             stats_.written++;
-            on_disk_.insert(key);
+            // On disk now: memory keeps only where
+            Entry& e = entries_[key];
+            e.offset = offset + kRecordHeader;
+            e.size = static_cast<uint32_t>(bytes.size());
+            e.bytes.clear();
+            e.bytes.shrink_to_fit();
         } else {
             // A medias: lo que haya quedado se descarta al leer (suma que no cuadra); no se escribe detrás.
             NVN_LOG("caché de SPIR-V: no se pudo escribir en %s (%s); sigue solo en memoria\n", path_.c_str(),
@@ -320,7 +341,24 @@ bool Cache::find(const Key& key, nvnshader::Translated& out) {
         !cv_.wait_for(lock, std::chrono::milliseconds(500), [this] { return loaded_; }))
         gave_up_ = true;
     const auto it = entries_.find(key);
-    if (it == entries_.end() || !deserialize(it->second.data(), it->second.size(), out)) return false;
+    if (it == entries_.end()) return false;
+    if (!it->second.offset) {  // still in memory
+        if (!deserialize(it->second.bytes.data(), it->second.bytes.size(), out)) return false;
+        stats_.hits++;
+        return true;
+    }
+    const uint64_t offset = it->second.offset;
+    const uint32_t size = it->second.size;
+    const int fd = read_fd_;
+    lock.unlock();
+    // Read back from the file, without the lock (other finds and the writer go on meanwhile)
+    thread_local std::vector<uint8_t> buffer;
+    buffer.resize(size);
+    if (fd < 0 || !read_all(fd, buffer.data(), size, static_cast<off_t>(offset)) ||
+        !deserialize(buffer.data(), size, out))
+        return false;
+    if (buffer.capacity() > (1u << 20)) buffer = {};  // (a rare big one doesn't stay with the thread)
+    lock.lock();
     stats_.hits++;
     return true;
 }
@@ -333,7 +371,10 @@ void Cache::insert(const Key& key, const nvnshader::Translated& t) {
         if (entries_.count(key)) return;
         stats_.inserted++;
         if (opened_) queue_.emplace_back(key, bytes);
-        entries_.emplace(key, std::move(bytes));
+        Entry e;
+        e.size = static_cast<uint32_t>(bytes.size());
+        e.bytes = std::move(bytes);
+        entries_.emplace(key, std::move(e));
     }
     cv_.notify_all();
 }

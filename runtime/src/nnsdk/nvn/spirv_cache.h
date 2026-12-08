@@ -12,6 +12,12 @@
 // se vacía. Se añade al final, desde otro hilo y sin fsync: un registro a medias (el proceso murió escribiendo) se
 // descarta al leer, con todo lo que vaya detrás.
 //
+// In memory: only an index (key -> place in the file) of what's on disk; find reads the record from the file (pread: the
+// page cache, microseconds) when it's asked for. What isn't written yet (or with no file) stays in memory until it is.
+// Before, the whole file was kept in memory (36 MB with 2 441 translations in MH Stories 2, read whole at start with a
+// second copy while parsing), which is why it was capped at 128 MB; now the file can hold all ~20 000 of the game's
+// shaders that the shader pack's warm-up prepares, at no memory cost: the cap is kMaxFileBytes.
+//
 // Formato (little endian): cabecera de 32 bytes "NVSPIRV1", u32 formato, u32 0, u64 huella del traductor, u64 0;
 // después registros: u32 'SPVR', u32 bytes, u64 clave.a, u64 clave.b, u64 FNV-1a de los bytes, y los bytes (serialize).
 
@@ -57,6 +63,9 @@ private:
 void serialize(const nvnshader::Translated& t, std::vector<uint8_t>& out);
 bool deserialize(const uint8_t* data, size_t size, nvnshader::Translated& out);
 
+// The file stops growing here (disk only; the warm-up leaves the last 32 MB to what the game itself translates).
+constexpr uint64_t kMaxFileBytes = 640ull << 20;
+
 class Cache {
 public:
     Cache() = default;
@@ -94,11 +103,16 @@ private:
 
     std::mutex mutex_;
     std::condition_variable cv_;
-    std::unordered_map<Key, std::vector<uint8_t>, KeyHash> entries_;  // traducciones serializadas
-    std::unordered_set<Key, KeyHash> on_disk_;
+    struct Entry {
+        uint64_t offset = 0;         // its bytes in the file (0: not there yet, they're in `bytes`)
+        uint32_t size = 0;
+        std::vector<uint8_t> bytes;  // serialized, until written (always, without a file)
+    };
+    std::unordered_map<Key, Entry, KeyHash> entries_;
     std::deque<std::pair<Key, std::vector<uint8_t>>> queue_;
     bool opened_ = false, loaded_ = false, gave_up_ = false, stop_ = false, writing_ = false;
-    int fd_ = -1;
+    int fd_ = -1;       // for appending (-1 after a failed write)
+    int read_fd_ = -1;  // for reading records back (the same file)
     uint64_t file_bytes_ = 0, build_ = 0;
     std::string path_;
     std::thread thread_;

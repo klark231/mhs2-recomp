@@ -3723,7 +3723,7 @@ private:
     uint64_t pool_memo_generation_ = ~0ull;
     int pool_memo_next_ = 0;
     void reap_mirrors();
-    void trim_memory();      // memory_saver (Settings → Performance → Memory saver; from MH Rise)
+    void trim_memory();      // memory_saver (Settings → Memory → Memory saver: light, balanced, strong)
     uint64_t trim_frame_ = 0;
     // Cuántos overlays tocan cada bloque de 64 KB (por hash: una colisión solo hace mirar el mapa). Casi todas las
     // búsquedas fallan, y así se descartan sin recorrer el mapa. Todo cambio de overlays_ pasa por aquí.
@@ -18012,21 +18012,54 @@ long available_kb() {
 }
 }  // namespace
 
-// memory_saver: with the phone short of memory (300-500 MB free, then Android's low memory killer), the GPU copies of
-// textures nothing asked for in the last 20 seconds go, and so do the mirrors no submit read in the last second. The
+// Memory saver (Settings → Memory): with the phone short of memory (300-500 MB free, then Android's low memory killer),
+// the GPU copies of textures nothing asked for lately go, and so do the mirrors no submit read in the last second. The
 // texels are still in the game's memory: the next use makes the image again and uploads it, as the first time (a short
-// hitch when coming back to them instead of the game getting killed). Anything the GPU wrote stays. Checked every two
-// seconds, only below 800 MB free. (From MH Rise's port.)
+// hitch when coming back to them instead of the game getting killed). Anything the GPU wrote stays. Two steps, by free
+// memory (MemAvailable):
+//  - below the first: checked every 2 s, textures of 256 KB or more unused for 20 s;
+//  - below the second: checked every 0.5 s, textures of 64 KB or more unused for 3 s (an area change leaves the previous
+//    area's textures idle while the new one's are made: those go first).
+// memory_saver (Light): 800 MB, no second step (MH Rise's port). memory_saver_balanced: 800 / 550 MB, added after an 8 GB
+// Mali-G615 phone was killed entering MH Stories 2's second village with 360-450 MB free for minutes and Light letting
+// go of 5 MB at a time. memory_saver_strong: 1200 / 800 MB, for phones with many apps open or 6 GB or less.
+static long mem_total_kb() {
+    long kb = -1;
+    if (FILE* f = fopen("/proc/meminfo", "r")) {
+        char line[128];
+        while (fgets(line, sizeof line, f))
+            if (sscanf(line, "MemTotal: %ld kB", &kb) == 1) break;
+        fclose(f);
+    }
+    return kb;
+}
+
 void Executor::trim_memory() {
-    if (frame_ < trim_frame_ || !NVN_FLAG("memory_saver")) return;
-    trim_frame_ = frame_ + 60;
-    constexpr long kBelowKb = 800 * 1024;
+    if (frame_ < trim_frame_) return;
+    long below_kb, critical_kb;
+    const char* level;
+    if (NVN_FLAG("memory_saver_strong")) below_kb = 1200 * 1024, critical_kb = 800 * 1024, level = "strong, 1200/800 MB";
+    else if (NVN_FLAG("memory_saver_balanced")) below_kb = 800 * 1024, critical_kb = 550 * 1024, level = "balanced, 800/550 MB";
+    else if (NVN_FLAG("memory_saver")) below_kb = 800 * 1024, critical_kb = 0, level = "light, 800 MB";
+    else {
+        trim_frame_ = frame_ + 60;
+        return;
+    }
     const long kb = available_kb();
-    if (kb < 0 || kb > kBelowKb) return;
+    static const char* told = nullptr;
+    if (told != level) {
+        told = level;
+        NVN_LOG("memory: %ld MB RAM, %ld MB free (memory saver %s)\n", mem_total_kb() / 1024, kb / 1024, level);
+    }
+    const bool critical = kb >= 0 && kb < critical_kb;
+    trim_frame_ = frame_ + (critical ? 15 : 60);
+    if (kb < 0 || kb > below_kb) return;
+    const uint64_t idle_frames = critical ? 90 : 600;
+    const uint64_t min_bytes = critical ? (64u << 10) : (256u << 10);
     std::vector<Texture*> idle;
     g_textures.find_if([&](const void*, Texture& t) {
-        if (t.image && t.memory.memory && t.storage && t.uploaded && !t.gpu_written && t.gpu_bytes >= (256u << 10) &&
-            t.used_frame + 600 < frame_)
+        if (t.image && t.memory.memory && t.storage && t.uploaded && !t.gpu_written && t.gpu_bytes >= min_bytes &&
+            t.used_frame + idle_frames < frame_)
             idle.push_back(&t);
         return false;
     });
@@ -18053,9 +18086,9 @@ void Executor::trim_memory() {
         }
     if (idle.empty() && !mirror_bytes) return;
     static int logged = 0;
-    if (logged++ < 40)
-        NVN_LOG("low on memory (%ld MB free): let go of %zu idle textures (%llu MB) and %llu MB of mirrors\n", kb / 1024,
-                idle.size(), static_cast<unsigned long long>(texture_bytes >> 20),
+    if (logged++ < 120)
+        NVN_LOG("low on memory (%ld MB free%s): let go of %zu idle textures (%llu MB) and %llu MB of mirrors\n", kb / 1024,
+                critical ? ", critical" : "", idle.size(), static_cast<unsigned long long>(texture_bytes >> 20),
                 static_cast<unsigned long long>(mirror_bytes >> 20));
 }
 

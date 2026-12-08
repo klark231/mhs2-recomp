@@ -39,6 +39,8 @@ final class ShaderPack {
     private ShaderPack() {}
 
     static final String NAME = "mhs2_shaders.pack", DONE = "spirv_warm.done";
+    // Every shader of the game, made on the phone from its files (ShaderPackBuilder); the warm-up reads it after NAME
+    static final String GAME = "mhs2_shaders_game.pack";
     // What an export carries besides the pack. Not pipelines.bin: that is the driver's own cache, of no use to another.
     static final String[] CACHES = {"spirv.bin", "pipelines_estado.bin", "pipelines_recientes.bin"};
     private static final int CONTROL = 0x880;
@@ -245,6 +247,7 @@ final class ShaderPack {
 
     static boolean remove(File data) {
         new File(data, DONE).delete();
-        return new File(data, NAME).delete();
+        boolean game = new File(data, GAME).delete();
+        return new File(data, NAME).delete() || game;
     }
 }
