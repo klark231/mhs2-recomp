@@ -1915,7 +1915,7 @@ private:
     // width over 1280 (0: 16:9). hud_shader: the interface's vertex shader.
     int hud_extra();
     static int hud_shader(uint64_t print);
-    bool hud_span(const cmd::Draw& in, const float* m, float& x0, float& x1);
+    bool hud_span(const cmd::Draw& in, const float* m, float& x0, float& x1, float& y0, float& y1);
     void hud_place(const cmd::Draw& in, int kind, int extra, VkViewport& viewport, VkRect2D& scissor);
     uint64_t hud_menu_frame_ = 0;  // the last frame a screen-wide interface element was drawn (a menu is up)
     std::unordered_set<uint64_t> hud_logged_;
@@ -7916,15 +7916,15 @@ int Executor::hud_shader(uint64_t print) {
     return 0;
 }
 
-// The element's span in layout pixels (1280 wide), from its vertices (up to 64 of them, through its indices if it has
+// The element's box in layout pixels (1280x720), from its vertices (up to 64 of them, through its indices if it has
 // any) and its matrix; false if they can't be read (then its origin is all there is)
-bool Executor::hud_span(const cmd::Draw& in, const float* m, float& x0, float& x1) {
+bool Executor::hud_span(const cmd::Draw& in, const float* m, float& x0, float& x1, float& y0, float& y1) {
     const BufferRange& vb = st_.vertex_buffers[0];
     const uint32_t stride = st_.streams.empty() ? 0 : st_.streams[0].stride;
     if (in.indirect || in.count <= 0 || in.count > 64 || !vb.address || stride < 12 || st_.attribs.empty() ||
         st_.attribs[0].format != 0x22 || st_.attribs[0].offset != 0 || st_.attribs[0].stream != 0)
         return false;
-    x0 = 1e9f, x1 = -1e9f;
+    x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f;
     for (int k = 0; k < in.count; k++) {
         uint64_t v;
         if (in.index_type < 0) {
@@ -7941,8 +7941,9 @@ bool Executor::hud_span(const cmd::Draw& in, const float* m, float& x0, float& x
         if ((v + 1) * stride > vb.size) return false;
         const float* p = reinterpret_cast<const float*>(vb.address + v * stride);
         const float x = m ? m[0] * p[0] + m[4] * p[1] + m[12] : p[0];
-        if (!(x > -1e6f && x < 1e6f)) return false;
-        x0 = std::min(x0, x), x1 = std::max(x1, x);
+        const float y = m ? m[1] * p[0] + m[5] * p[1] + m[13] : p[1];
+        if (!(x > -1e6f && x < 1e6f) || !(y > -1e6f && y < 1e6f)) return false;
+        x0 = std::min(x0, x), x1 = std::max(x1, x), y0 = std::min(y0, y), y1 = std::max(y1, y);
     }
     return x1 >= x0;
 }
@@ -7950,21 +7951,28 @@ bool Executor::hud_span(const cmd::Draw& in, const float* m, float& x0, float& x
 void Executor::hud_place(const cmd::Draw& in, int kind, int extra, VkViewport& viewport, VkRect2D& scissor) {
     const float full = static_cast<float>(1280 + extra) / 1280.0f;
     float shift = 0, scale = 1;
+    const BufferRange& u = st_.bindings[static_cast<int>(Stage::Vertex)].uniforms[0];
+    const float* ubo = u.address && u.size >= 64 ? reinterpret_cast<const float*>(u.address) : nullptr;
+    // Already laid out by the game for the target's real width: the minimap (its circle and frame, f4e840612bb446d1
+    // with 1 / width in ubo0[0] instead of the layout's 1 / 1280: at x 1338-1518 of 1664, the same margin from the
+    // right edge as on the Switch). Moved like the rest, it went past the right edge: half of it in Original (a menu
+    // centres by half the extra width), all of it in Stretched (x 1.3). Left where the game put it.
+    if (kind == 2 && ubo && std::fabs(ubo[0] * static_cast<float>(1280 + extra) - 1.0f) < 0.01f) return;
     // Where it is (layout pixels): its vertices on its matrix, else its matrix's origin
-    const float* m = nullptr;
-    if (kind == 1) {
-        const BufferRange& u = st_.bindings[static_cast<int>(Stage::Vertex)].uniforms[0];
-        if (u.address && u.size >= 64) m = reinterpret_cast<const float*>(u.address);
-    }
-    float x0 = 0, x1 = 0;
-    bool known = hud_span(in, m, x0, x1);
-    if (!known && m) x0 = x1 = m[12], known = true;
+    const float* m = kind == 1 ? ubo : nullptr;
+    float x0 = 0, x1 = 0, y0 = 0, y1 = 0;
+    bool known = hud_span(in, m, x0, x1, y0, y1);
+    if (!known && m) x0 = x1 = m[12], y0 = y1 = m[13], known = true;
     // A screen-wide element (a menu's backdrop, a fade) is stretched across. While a big panel is up (half the
     // layout's width or more, this frame or the last: a menu's backdrop, the update notes' parchment on a black
     // screen, a dialogue box) the screen is a menu, whose parts stay together as a centred 16:9 block instead of
     // going to the edges (its text would otherwise stay at the left, out of its panel)
+    // A screen-wide strip (under a quarter of the height: the field's shaded band along the bottom edge, 1920x75 at
+    // 2/3) is stretched but isn't a menu: counted as one, it kept the whole field HUD centred in Original instead of
+    // at the edges.
     const bool wide = known && x1 - x0 >= 1280.0f * 0.95f;
-    if (known && x1 - x0 >= 1280.0f * 0.5f) hud_menu_frame_ = frame_;
+    const bool strip = wide && y1 - y0 < 720.0f * 0.25f;
+    if (known && x1 - x0 >= 1280.0f * 0.5f && !strip) hud_menu_frame_ = frame_;
     const bool menu = hud_menu_frame_ + 1 >= frame_;
     if (NVN_FLAG("hud_stretch") || wide) {
         scale = full;
