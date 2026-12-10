@@ -40,8 +40,20 @@ final class ShaderPackBuilder {
     private static final int CONTROL = 0x880, CONTROL_MAGIC = 0x98761234, CODE_MAGIC = 0x12345678,
             COMPUTE_MAGIC = 0x12345679, HEADER = 0x30;
 
+    // What the build is at: a line of text and how far (0..100, by the package's bytes: half unpacking an entry, half
+    // finding its shaders); cancelled() stops it (ShaderPackDialog's Skip / Cancel)
     interface Progress {
-        void at(String what);
+        void at(String what, int percent);
+
+        default boolean cancelled() {
+            return false;
+        }
+    }
+
+    static final class Cancelled extends IOException {
+        Cancelled() {
+            super("cancelled");
+        }
     }
 
     // The game's romfs folder, from rutas.txt (the start screen writes it); null if it isn't there
@@ -78,17 +90,26 @@ final class ShaderPackBuilder {
         File work = new File(data, "shader_pack_build.tmp"), pack = new File(data, ShaderPack.GAME + ".build");
         int programs = 0, unique = 0;
         try {
-            progress.at("Reading the game's shader package…");
+            progress.at("Reading the game's shader package…", 0);
             Set<Long> seen = new HashSet<>();
             int count = 0;
+            Entry[] all = entries(arc);
+            long total = 0, before = 0;
+            for (Entry e : all) total += Math.max(e.packed, 0);
+            final long whole = Math.max(total, 1);
             try (RandomAccessFile out = new RandomAccessFile(pack, "rw")) {
                 out.setLength(0);
                 out.write(new byte[] {'R', 'S', 'P', 'K', 1, 0, 0, 0, 0, 0, 0, 0});
-                for (Entry e : entries(arc)) {
+                for (Entry e : all) {
                     if (e.packed <= 0) continue;
+                    if (progress.cancelled()) throw new Cancelled();
                     if (data.getUsableSpace() < 3L * e.size + (64L << 20))
                         throw new IOException("not enough free space for the shader package (" + (e.size >> 20) + " MB)");
-                    unpack(arc, e, work);
+                    final long base = before;
+                    final String name = e.name;
+                    unpack(arc, e, work, progress, read -> (int) ((base + read / 2) * 100 / whole), name);
+                    before += e.packed;
+                    final long half = before - e.packed / 2;
                     try (RandomAccessFile in = new RandomAccessFile(work, "r"); FileChannel ch = in.getChannel()) {
                         long length = ch.size();
                         if (length < CONTROL || length > Integer.MAX_VALUE) continue;
@@ -96,12 +117,19 @@ final class ShaderPackBuilder {
                         m.order(ByteOrder.LITTLE_ENDIAN);
                         int[] controls = find(m, CONTROL_MAGIC, null);
                         if (controls.length == 0) continue;
-                        progress.at(String.format(Locale.ROOT, "Finding shaders in %s (%d)…", e.name, controls.length));
+                        progress.at(String.format(Locale.ROOT, "Finding shaders in %s (%d)…", e.name, controls.length),
+                                (int) (half * 100 / whole));
                         int[] codes = find(m, CODE_MAGIC, find(m, COMPUTE_MAGIC, null));
                         Arrays.sort(codes);
                         boolean[] used = new boolean[codes.length];
                         byte[] control = new byte[CONTROL];
-                        for (int at : controls) {
+                        for (int k = 0; k < controls.length; k++) {
+                            int at = controls[k];
+                            if ((k & 255) == 255) {
+                                if (progress.cancelled()) throw new Cancelled();
+                                progress.at(String.format(Locale.ROOT, "Finding shaders in %s (%d of %d)…", e.name, k + 1,
+                                        controls.length), (int) ((half + (e.packed - e.packed / 2) * (k + 1L) / controls.length) * 100 / whole));
+                            }
                             if ((long) at + CONTROL > length) continue;
                             int stage = m.getInt(at + 0x714);
                             long size = Math.max(m.getInt(at + 0x700) & 0xFFFFFFFFL, m.getInt(at + 0x704) & 0xFFFFFFFFL);
@@ -136,7 +164,12 @@ final class ShaderPackBuilder {
             String done = String.format(Locale.ROOT, "%d shaders from the game files (%d programs, %.0f MB) in %d s", unique,
                     programs, game.length() / 1048576.0, (System.currentTimeMillis() - start) / 1000);
             writeMarker(data, done);
+            progress.at("Done", 100);
             return done;
+        } catch (Cancelled e) {
+            // (the pack made before, if any, stays; the start screen doesn't ask again: Settings makes it)
+            writeMarker(data, "skipped (make it in Settings -> Shader pack)");
+            throw e;
         } catch (IOException | RuntimeException e) {
             writeMarker(data, "failed: " + e.getMessage());
             throw e instanceof IOException ? (IOException) e : new IOException(e.toString(), e);
@@ -187,7 +220,9 @@ final class ShaderPackBuilder {
         }
     }
 
-    private static void unpack(File arc, Entry e, File to) throws IOException {
+    // The entry into to; progress every MB of the package read (percent from the bytes read so far)
+    private static void unpack(File arc, Entry e, File to, Progress progress, java.util.function.LongToIntFunction percent,
+                               String name) throws IOException {
         try (RandomAccessFile f = new RandomAccessFile(arc, "r"); OutputStream out = new FileOutputStream(to)) {
             f.seek(e.offset);
             InputStream raw = new BufferedInputStream(new InputStream() {
@@ -214,7 +249,17 @@ final class ShaderPackBuilder {
             boolean zlib = first == 0x78 || e.packed != e.size;
             InputStream in = zlib ? new InflaterInputStream(raw, new Inflater(), 1 << 16) : raw;
             byte[] buf = new byte[1 << 16];
-            for (int n; (n = in.read(buf)) > 0; ) out.write(buf, 0, n);
+            long next = 0;
+            for (int n; (n = in.read(buf)) > 0; ) {
+                out.write(buf, 0, n);
+                long read = Math.min(Math.max(f.getFilePointer() - e.offset, 0), e.packed);  // (of the package, read ahead)
+                if (read >= next) {
+                    next = read + (1 << 20);
+                    if (progress.cancelled()) throw new Cancelled();
+                    progress.at(String.format(Locale.ROOT, "Unpacking %s (%d of %d MB)…", name, read >> 20, e.packed >> 20),
+                            percent.applyAsInt(read));
+                }
+            }
         }
     }
 

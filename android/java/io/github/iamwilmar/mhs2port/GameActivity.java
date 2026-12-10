@@ -162,36 +162,25 @@ public final class GameActivity extends NativeActivity implements TouchPad.Host 
         getWindow().getDecorView().post(turboWatch);
         applyRefreshRate();
         showSaveMessage();
-        // The whole shader pack from the game files, once by itself (Settings → Shader pack makes it again)
-        if (folder != null && ShaderPackBuilder.wanted(folder)) buildShaderPack(true);
     }
 
-    // Settings → Shader pack → Make the shader pack from the game files, and the first start: in the background, at a
-    // low priority (the game loads meanwhile); a toast at the end
-    private volatile boolean buildingShaders;
+    // Settings → Shader pack → Make the shader pack from the game files: with a progress bar over the game, nothing else
+    // pressable until it's done or cancelled (ShaderPackDialog); then back to the settings. (The first time, the start
+    // screen makes it before the game starts: SetupActivity.)
+    private boolean buildingShaders;
 
-    void buildShaderPack(boolean auto) {
+    void buildShaderPack() {
         File data = SettingsMenu.gameFolder(this);
         if (data == null || buildingShaders) return;
         buildingShaders = true;
-        Toast.makeText(this, auto ? "Making the shader pack from the game files (in the background, about a minute)…"
-                                  : "Making the shader pack from the game files…", Toast.LENGTH_LONG).show();
-        Thread t = new Thread(() -> {
-            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
-            String msg;
-            try {
-                msg = "Shader pack: " + ShaderPackBuilder.build(data, what -> {}) + ". Prepared from the next start.";
-            } catch (java.io.IOException | RuntimeException | OutOfMemoryError e) {
-                msg = "Couldn't make the shader pack: " + e.getMessage();
-            }
-            final String text = msg;
+        ShaderPackDialog.show(this, data, SettingsMenu.usesChinese(this), false, said -> {
             buildingShaders = false;
-            runOnUiThread(() -> {
-                if (!isFinishing()) Toast.makeText(this, text, Toast.LENGTH_LONG).show();
-                if (!auto && !isFinishing()) new SettingsMenu(this, controls).show();
-            });
-        }, "ShaderPackBuild");
-        t.start();
+            if (isFinishing()) return;
+            Toast.makeText(this, said == null ? "Shader pack: cancelled"
+                    : said.startsWith("Couldn't") ? said : "Shader pack: " + said + ". Prepared from the next start.",
+                    Toast.LENGTH_LONG).show();
+            new SettingsMenu(this, controls).show();
+        });
     }
 
     // Frame generation with a target (Settings → Frame generation → Target) needs refreshes to show its pictures on:

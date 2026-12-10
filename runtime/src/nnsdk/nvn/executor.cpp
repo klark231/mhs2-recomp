@@ -7974,6 +7974,11 @@ void Executor::hud_place(const cmd::Draw& in, int kind, int extra, VkViewport& v
     const bool strip = wide && y1 - y0 < 720.0f * 0.25f;
     if (known && x1 - x0 >= 1280.0f * 0.5f && !strip) hud_menu_frame_ = frame_;
     const bool menu = hud_menu_frame_ + 1 >= frame_;
+    // Past the 1280 layout's right edge: the game placed it for the real width itself. Some screens anchor elements to
+    // the right edge of the target (the local map's area name parchment, its key, the page arrows: at x 1300-1620 of
+    // 1664 where the 16:9 trace has them at 917-1240); moved again, they went past the screen (the key, shown with Y,
+    // never appeared). Left where the game put it, like the minimap above.
+    if (known && x1 > 1280.0f + 16.0f) return;
     if (NVN_FLAG("hud_stretch") || wide) {
         scale = full;
     } else if (menu || !known) {

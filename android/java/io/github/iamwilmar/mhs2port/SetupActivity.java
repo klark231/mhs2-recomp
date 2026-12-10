@@ -446,7 +446,19 @@ public final class SetupActivity extends Activity {
         first.requestFocus();
     }
 
+    // The first time (and until it's made or skipped): the shader pack from the game files, with a progress bar, before
+    // the game starts (ShaderPackDialog); "Skip" starts the game without it (the shaders it uses are kept as it plays)
     private void startGame() {
+        File data = saved(DATA_FILE);
+        if (data != null && ShaderPackBuilder.wanted(data)) {
+            ShaderPackDialog.show(this, data, chinese, true, said -> launchGame());
+            return;
+        }
+        launchGame();
+    }
+
+    private void launchGame() {
+        if (isFinishing()) return;
         startActivity(new Intent(this, GameActivity.class));
         overridePendingTransition(0, 0);
         finish();

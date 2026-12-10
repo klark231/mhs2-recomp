@@ -1021,18 +1021,18 @@ final class SettingsMenu {
             note(tr("Shader pack: ", "着色器包：") + ShaderPack.describe(pack) + tr("; ", "；") + Math.min(done, pack.shaders)
                     + tr(" prepared so far. Make the rest from your game files below.", " 个已预先编译。可在下方由游戏文件生成其余着色器。"));
         } else {
-            note(tr("No shader pack yet. It's made from your game files by itself the first time the game starts (about "
-                            + "a minute, in the background), or with the button below; the game's shaders are then prepared "
-                            + "ahead, so new areas and effects don't stutter the first time.",
-                    "尚无着色器包。首次启动游戏时会自动由游戏文件生成（后台约一分钟），也可用下方按钮生成；之后会预先编译游戏的着色器，新区域和特效首次出现时不再卡顿。"));
+            note(tr("No shader pack yet. The start screen makes it from your game files before the game starts the first "
+                            + "time (about a minute, with a progress bar; it can be skipped), or use the button below; the game's "
+                            + "shaders are then prepared ahead, so new areas and effects don't stutter the first time.",
+                    "尚无着色器包。首次开始游戏前，启动界面会由游戏文件生成（约一分钟，显示进度，可跳过），也可用下方按钮生成；之后会预先编译游戏的着色器，新区域和特效首次出现时不再卡顿。"));
         }
         action(tr("Make the shader pack from the game files", "由游戏文件生成着色器包"),
                 tr("Reads every shader in the game's shader package (nativeNXx64/sa/NX_64/root.arc, ~20 000) into "
-                        + "mhs2_shaders_game.pack (~150 MB). About a minute. Prepared from the next start.",
+                        + "mhs2_shaders_game.pack (~150 MB), with a progress bar. About a minute. Prepared from the next start.",
                         "读取游戏着色器包（nativeNXx64/sa/NX_64/root.arc，约 20000 个）中的全部着色器，生成 mhs2_shaders_game.pack（约 150 MB）。约一分钟。下次启动起开始预先编译。"),
                 () -> {
                     dialog.dismiss();
-                    activity.buildShaderPack(false);
+                    activity.buildShaderPack();
                 });
         flag(tr("Keep new shaders in the pack", "将新着色器加入包"),
                 tr("Adds each shader the game uses for the first time. Applies at once.",
